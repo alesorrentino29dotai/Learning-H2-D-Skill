@@ -2,13 +2,20 @@
 
     uv run python scripts/teleop.py
 
-Keyboard (acts on the active arm, shown in the overlay):
-  arrows          move the target forward / back / left / right by 1 cm
+    uv run python scripts/teleop.py --task navigate
+
+Insert cycles the active part: left arm, right arm, base (shown in the overlay).
+Arm keys:
+  arrows          move the target forward / back / left / right by 1 cm (robot frame)
   Page Up / Down  move it up / down by 1 cm
   Home / End      close / open the hand by a quarter
-  Insert          switch between left and right arm
   F9 / F10        roll the wrist by 10 degrees
   F8              put the targets back on the hands
+Base keys:
+  up / down       forward speed +/- 0.1 m/s
+  left / right    turn rate +/- 0.2 rad/s
+  Home or End     stop
+Always:
   Delete          new random scene
   Space           pause the physics
 
@@ -31,7 +38,7 @@ import mujoco.viewer
 
 from h2d_skill import constants as C
 from h2d_skill import model as M
-from h2d_skill.env import H2DPickPlaceEnv
+from h2d_skill.env import TASKS, H2DNavigateEnv, make_env
 from h2d_skill.teleop import KEY_HELP, KeyboardCommands, TeleopController
 
 INSET = (120, 160)  # camera inset height, width
@@ -39,12 +46,13 @@ INSET = (120, 160)  # camera inset height, width
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--task", choices=list(TASKS), default="pick_place")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--no-cameras", action="store_true", help="do not show the policy cameras")
     parser.add_argument("--max-ticks", type=int, default=None, help="close after this many control periods (smoke test)")
     args = parser.parse_args()
 
-    env = H2DPickPlaceEnv(image_size=INSET, teleop_targets=True)
+    env = make_env(args.task, image_size=INSET, teleop_targets=True)
     teleop = TeleopController(env)
     keys = KeyboardCommands(teleop, seed=args.seed)
     teleop.reset(seed=keys.seed)
@@ -55,8 +63,13 @@ def main() -> None:
     ) as viewer:
         viewer.opt.geomgroup[M.TELEOP_GROUP] = 1
         viewer.opt.flags[mujoco.mjtVisFlag.mjVIS_CONTACTFORCE] = 1
-        viewer.cam.lookat[:] = (0.4, 0.0, 1.0)
-        viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 1.8, 160, -25
+        if isinstance(env, H2DNavigateEnv):  # follow the robot around the room
+            viewer.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+            viewer.cam.trackbodyid = env.model.body("base_link").id
+            viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 4.0, 180, -35
+        else:
+            viewer.cam.lookat[:] = (0.4, 0.0, 1.0)
+            viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = 1.8, 160, -25
         period = 1.0 / C.FPS
         next_tick, tick, success = time.perf_counter(), 0, False
         last_time = env.data.time
@@ -74,11 +87,19 @@ def main() -> None:
                 lines = []
                 for side in C.SIDES:
                     st = teleop.status(side)
-                    mark = ">" if side == keys.side else " "
+                    mark = ">" if side == keys.mode else " "
                     lines.append(
                         f"{mark}{side:>5}: hand {st.closure:4.0%} closed, finger error {st.hand_error:.2f} rad,"
                         f" target {'reachable' if st.ik_error < 0.01 else f'OUT OF REACH by {st.ik_error * 100:.0f} cm'}"
                     )
+                command, measured = teleop.base_command, env.base_velocity()
+                lines.append(
+                    f"{'>' if keys.mode == 'base' else ' '} base: command {command[0]:+.1f} m/s {command[1]:+.1f} rad/s,"
+                    f" actual {measured[0]:+.2f} m/s {measured[1]:+.2f} rad/s, collisions {env.robot_collisions()}"
+                )
+                if isinstance(env, H2DNavigateEnv):
+                    distance, heading = env.goal_error()
+                    lines.append(f"   goal: {distance:.2f} m away, heading off by {heading * 57.3:.0f} deg")
                 can_height = env.can_pos[2] - (M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT)
                 lines.append(f"   can: {can_height * 100:+.1f} cm above the table, grip force {env.can_contact_force():.1f} N")
                 lines.append(f"   scene seed {keys.seed}{'  PAUSED' if keys.paused else ''}{'  SUCCESS' if success else ''}")

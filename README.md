@@ -12,7 +12,9 @@ has not been validated against the real robot and all data is synthetic.
 | Piece | Where |
 |---|---|
 | Robot model: Unitree URDF + Dex3-1 hands, actuators, cameras, scene | `src/h2d_skill/model.py` |
-| Gymnasium environment (pick the red can, place it on the green target) | `src/h2d_skill/env.py` |
+| Gymnasium environments: pick and place at a table; navigation in a room | `src/h2d_skill/env.py` |
+| Base response to velocity commands (Unitree's G1-D identification) | `src/h2d_skill/base.py` |
+| Navigation expert (A* on an occupancy grid, pure pursuit, straight approach) | `src/h2d_skill/navigation.py` |
 | Scripted expert (Cartesian waypoints + damped least-squares IK) | `src/h2d_skill/expert.py`, `ik.py` |
 | Demonstrations → LeRobotDataset v3 | `scripts/collect_demos.py` |
 | π0.5 fine-tuning | `scripts/train_pi05.sh` |
@@ -25,14 +27,21 @@ H2-D is a wheeled dual-arm robot: two 7-DoF arms, a lifting and pitching waist, 
 head and a two-wheel base. Unitree publishes it with Dex1 grippers; here they are replaced
 by the Dex3-1 hands that Unitree publishes separately (7 DoF each).
 
-- **State and action, 28-dim**, joint positions in rad, absolute targets:
-  `[left arm (7), right arm (7), left hand (7), right hand (7)]`. Hand joints follow the
+- **State and action, 30-dim**: `[left arm (7), right arm (7), left hand (7), right hand (7),
+  base forward speed, base turn rate]`. Arm and hand entries are absolute joint positions
+  in rad; the base entries are velocities in the robot frame (m/s, rad/s), commanded in the
+  action and measured in the state. Hand joints follow the
   Dex3-1 motor order of the real hands (Unitree `xr_teleoperate`), which differs by side:
   left thumb 0-2, middle 0-1, index 0-1; right thumb 0-2, index 0-1, middle 0-1.
 - **Cameras**: `head`, `wrist_left`, `wrist_right`, 240×320, 30 Hz.
-- **Held fixed in this task**: wheels, waist, head. The base is not driven yet.
-- **Task**: the can spawns on the left or right side of the table and the arm on that side
-  moves it to the target. Success means the can stands on the target and the hand has let go.
+- **Held fixed**: waist and head.
+- **Tasks** (`--task`, same interface for both, so one policy can learn both):
+  - `pick_place`: the can spawns on the left or right side of the table and the arm on that
+    side moves it to the target. Success: the can stands on the target and the hand has
+    let go.
+  - `navigate`: a 6 × 6 m room with four box obstacles and the table against a wall, all
+    placed at random. Success: the base stops within 10 cm and 10° of the pose in front of
+    the table, the same pose `pick_place` starts from, so the two can be chained.
 
 ### Physics
 
@@ -45,6 +54,8 @@ Taken from Unitree:
 | Joint damping, armature, friction loss | 0.05, 0.01, 0.2 on every joint except the friction loss of the fingers | `unitree_mujoco` (generic values used for G1 and H2, not measured) |
 | Torque limits, joint ranges, masses, inertias | as in the URDFs | `unitree_ros` |
 | Gravity compensation of the arms | ideal (`gravcomp`) | stands in for the RNEA feed-forward that `xr_teleoperate` sends |
+| Base response: dead time 0.14 s / 0.10 s, acceleration 0.35 m/s², deceleration 1.2 m/s² | identified on a real **G1-D** | `unitree_sim_isaaclab`, `robots/sysid/g1d.py` (no H2-D data is published) |
+| Base top speed 1.5 m/s | | Unitree H2-D product page |
 
 Unitree publishes no measured joint friction for H2, H2-D or Dex3; that needs an
 identification on the robot.
@@ -55,6 +66,9 @@ Chosen for this prototype:
   the large arm and leg motors);
 - stiffer contact between fingers and can (`solref` 0.005 s instead of MuJoCo's 0.02 s):
   with the default the can crept out of the grasp when the arm moved fast;
+- the base drives through planar joints (x, y, yaw) with velocity servos, as a
+  differential drive with no sideways motion; wheels spin to match but do not touch the
+  floor, so slip and traction are not modelled; top turn rate 1.5 rad/s;
 - the Dex3 mount on the H2-D wrist (the Dex1 flange, with the lateral offset used on the G1);
 - stiff PD on the joints held still (waist, head) and on nothing else;
 - camera positions and fields of view;
@@ -68,21 +82,23 @@ To get a feel for the physics before collecting data, drive the robot yourself
 (needs a display):
 
 ```bash
-uv run python scripts/teleop.py
+uv run python scripts/teleop.py                    # at the table
+uv run python scripts/teleop.py --task navigate    # in the room
 ```
 
-The keyboard acts on the active arm (marked `>` in the overlay):
+Insert cycles the active part, marked `>` in the overlay: left arm, right arm, base.
 
-| Key | Action |
-|---|---|
-| arrows | move the target forward / back / left / right by 1 cm |
-| Page Up / Page Down | move it up / down by 1 cm |
-| Home / End | close / open the hand by a quarter |
-| Insert | switch between left and right arm |
-| F9 / F10 | roll the wrist by 10 degrees |
-| F8 | put the targets back on the hands |
-| Delete | new random scene |
-| Space | pause the physics |
+| Key | Arm | Base |
+|---|---|---|
+| arrows | move the target forward / back / left / right by 1 cm | up/down: speed ±0.1 m/s; left/right: turn ±0.2 rad/s |
+| Page Up / Page Down | move the target up / down by 1 cm | |
+| Home / End | close / open the hand by a quarter | stop |
+| F9 / F10 | roll the wrist by 10 degrees | |
+| F8 | put the targets back on the hands | |
+| Delete | new random scene | new random scene |
+| Space | pause | pause |
+
+The hand targets move with the base, so the arms keep their pose while driving.
 
 With the mouse, double-click the blue (left) or orange (right) sphere, then Ctrl +
 right-drag moves it in the view plane and Ctrl + left-drag rotates it. The overlay shows
@@ -107,11 +123,15 @@ uv sync --extra dev --extra lerobot
 
 ## Pipeline
 
-1. **Collect demonstrations** (about 7 s per episode on a laptop GPU):
+1. **Collect demonstrations** (about 7 s per pick-and-place episode on a laptop GPU):
 
    ```bash
    MUJOCO_GL=egl uv run python scripts/collect_demos.py --episodes 150
+   MUJOCO_GL=egl uv run python scripts/collect_demos.py --task navigate --episodes 150
    ```
+
+   Navigation episodes in which the robot touches a wall, an obstacle or the table are
+   discarded.
 
 2. **Fine-tune π0.5** on a GPU with at least 16 GB (24 GB to evaluate alongside). The base checkpoint is
    `lerobot/pi05_base`; its tokenizer comes from the gated `google/paligemma-3b-pt-224`
@@ -139,6 +159,8 @@ Unitree gains above:
   finger error median 0.2 rad, the fingers stopped by the can short of the closed posture);
 - a scripted grasp holds while the arm shakes the can by ±5 cm at 0.4 m/s: the can moves
   0.5 cm in the hand;
+- the navigation expert reaches the table in 60 of 60 random rooms, with no contact with
+  walls or obstacles (about 15 s per episode);
 - teleoperation runs in real time (about 2 ms per 33 ms control period).
 
 Earlier, with stiffer hand-picked gains, a π0.5 fine-tuning (`MODE=expert`, batch 4) ran
@@ -148,12 +170,25 @@ with the current physics.
 
 Not done yet:
 
-- dataset and π0.5 training with the current physics;
+- dataset and π0.5 training with the current physics, for either task;
+- a chained task (drive to the table, then pick and place);
+- navigation from on-board sensors: the expert uses the true map and pose, and the
+  policy sees only the cameras and the base speed;
 - `MODE=lora` has not been run;
-- mobile base, waist and head are not part of the action space.
+- waist (lift) and head are not part of the action space.
 
 To watch a training, `scripts/watch_checkpoints.sh RUN_DIR` evaluates each new checkpoint
 and saves head-camera videos under `RUN_DIR/eval/`.
+
+## Existing navigation stacks
+
+Checked on 2026-11-29: Unitree publishes no navigation stack (mapping, localisation,
+planner) for H2-D, G1-D or R1-D. Its Isaac simulation has G1-D with a wheeled base but no
+navigation task. ROS 2 Nav2 can run on MuJoCo through `mujoco_ros2_control`, or on Isaac
+Sim, but it expects a lidar or depth sensor, odometry and a localisation stack: worth it
+when navigating from on-board sensors, too heavy for generating demonstrations. π0.5 was
+trained with base velocities (linear and angular) in its action vector, which is the
+convention followed here.
 
 ## Assets and licence
 

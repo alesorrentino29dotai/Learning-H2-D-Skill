@@ -53,7 +53,7 @@ def _hand_posture(right_posture: dict[str, float], side: str) -> tuple[float, ..
 HAND_OPEN = {side: _hand_posture(_RIGHT_HAND_OPEN, side) for side in SIDES}
 HAND_CLOSED = {side: _hand_posture(_RIGHT_HAND_CLOSED, side) for side in SIDES}
 
-# Joints that the policy does not command in this first task: they are held at a fixed target.
+# Joints that the policy does not command: held at a fixed target.
 HELD_JOINTS = {
     "waist_heave_joint": 0.0,
     "waist_pitch_joint": 0.0,
@@ -61,13 +61,29 @@ HELD_JOINTS = {
     "head_yaw_joint": 0.0,
 }
 
-# State and action vectors, 28-dim, joint positions in rad:
-# [left arm (7), right arm (7), left hand (7), right hand (7)], hands in motor order (above).
-STATE_NAMES = [*arm_joints("left"), *arm_joints("right"), *hand_joints("left"), *hand_joints("right")]
+# Mobile base: planar joints driven as a differential drive (forward speed, turn rate).
+BASE_JOINTS = ("base_x_joint", "base_y_joint", "base_yaw_joint")
+WHEEL_JOINTS = ("left_wheel_roll_joint", "right_wheel_roll_joint")
+WHEEL_RADIUS = 0.082  # from the wheel mesh
+WHEEL_HALF_TRACK = 0.246  # from the URDF wheel joints
+# Speed limits.
+BASE_MAX_SPEED = 1.5  # m/s, from the Unitree H2-D product page
+BASE_MAX_TURN = 1.5  # rad/s, not published by Unitree: a choice of this prototype
+
+# State and action vectors, 30-dim:
+# [left arm (7), right arm (7), left hand (7), right hand (7), base forward speed, base turn rate].
+# Arm and hand entries are joint positions in rad (hands in motor order, above); the base
+# entries are velocities in the robot frame (m/s, rad/s): commanded in the action, measured
+# in the state.
+JOINT_NAMES = [*arm_joints("left"), *arm_joints("right"), *hand_joints("left"), *hand_joints("right")]
+STATE_NAMES = [*JOINT_NAMES, "base_linear_velocity", "base_angular_velocity"]
 ACTION_DIM = len(STATE_NAMES)
 ARM_SLICE = {"left": slice(0, 7), "right": slice(7, 14)}
 HAND_SLICE = {"left": slice(14, 21), "right": slice(21, 28)}
+JOINT_SLICE = slice(0, 28)
+BASE_SLICE = slice(28, 30)
 
 CAMERAS = ("head", "wrist_left", "wrist_right")
 FPS = 30
 TASK = "pick up the red can and place it on the green target"
+NAV_TASK = "drive to the table and stop in front of it"

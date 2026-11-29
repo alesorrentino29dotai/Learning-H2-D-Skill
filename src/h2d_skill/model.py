@@ -9,7 +9,9 @@ Taken from Unitree:
 - gravity compensation: xr_teleoperate adds the gravity torque of the arms as feed-forward.
 
 Chosen for this prototype: the Dex3 mount on the H2-D wrist, the gains of the held joints,
-the camera poses and the scene. None of it has been checked against the real robot.
+the camera poses, the scenes, and the mobile base, which is driven through planar joints
+with velocity servos (no wheel-floor contact). None of it has been checked against the real
+robot.
 """
 
 from __future__ import annotations
@@ -78,9 +80,11 @@ _HELD_GAINS = {
 }
 
 
-def _load_urdf(path: Path, drop: str | None = None) -> mujoco.MjSpec:
+def _load_urdf(path: Path, drop: str | None = None, edit=None) -> mujoco.MjSpec:
     """Loads a URDF, optionally without the links whose name contains `drop`."""
     robot = ET.parse(path).getroot()
+    if edit is not None:
+        edit(robot)
     if drop:
         removed = {link.get("name") for link in robot.findall("link") if drop in link.get("name")}
         for link in robot.findall("link"):
@@ -98,8 +102,35 @@ def _load_urdf(path: Path, drop: str | None = None) -> mujoco.MjSpec:
     return mujoco.MjSpec.from_string(ET.tostring(robot, encoding="unicode"))
 
 
+def _add_planar_base(robot: ET.Element) -> None:
+    """Puts base_link on x, y and yaw joints, so that the base can drive on the floor."""
+    def link(name: str, inertial: bool = True) -> None:
+        element = ET.SubElement(robot, "link", name=name)
+        if inertial:
+            body = ET.SubElement(element, "inertial")
+            ET.SubElement(body, "mass", value="0.01")
+            ET.SubElement(body, "inertia", ixx="1e-5", iyy="1e-5", izz="1e-5", ixy="0", ixz="0", iyz="0")
+
+    link("odom", inertial=False)
+    link("base_x_link")
+    link("base_y_link")
+    chain = (
+        ("base_x_joint", "prismatic", "odom", "base_x_link", "1 0 0"),
+        ("base_y_joint", "prismatic", "base_x_link", "base_y_link", "0 1 0"),
+        ("base_yaw_joint", "continuous", "base_y_link", "base_link", "0 0 1"),
+    )
+    for name, kind, parent, child, axis in chain:
+        joint = ET.SubElement(robot, "joint", name=name, type=kind)
+        ET.SubElement(joint, "origin", xyz="0 0 0", rpy="0 0 0")
+        ET.SubElement(joint, "parent", link=parent)
+        ET.SubElement(joint, "child", link=child)
+        ET.SubElement(joint, "axis", xyz=axis)
+        if kind == "prismatic":
+            ET.SubElement(joint, "limit", lower="-50", upper="50", effort="5000", velocity="2")
+
+
 def _robot_spec() -> mujoco.MjSpec:
-    spec = _load_urdf(H2D_URDF, drop="dex1")
+    spec = _load_urdf(H2D_URDF, drop="dex1", edit=_add_planar_base)
     for side in C.SIDES:
         frame = spec.body(f"{side}_wrist_yaw_link").add_frame(pos=list(DEX3_MOUNT[side]))
         with warnings.catch_warnings():
@@ -122,6 +153,17 @@ def _position_actuator(spec, joint, kp: float, kv: float) -> None:
     if joint.actfrcrange[1] > 0:
         act.forcelimited = True
         act.forcerange = joint.actfrcrange
+
+
+def _velocity_actuator(spec, joint_name: str, kv: float, force: float) -> None:
+    act = spec.add_actuator(name=joint_name, target=joint_name)
+    act.trntype = mujoco.mjtTrn.mjTRN_JOINT
+    act.gaintype = mujoco.mjtGain.mjGAIN_FIXED
+    act.biastype = mujoco.mjtBias.mjBIAS_AFFINE
+    act.gainprm[0] = kv
+    act.biasprm[2] = -kv
+    act.forcelimited = True
+    act.forcerange = [-force, force]
 
 
 def _tilted_camera_axes(tilt_down_deg: float) -> list[float]:
@@ -176,15 +218,32 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
     for name, (kp, kd) in _HELD_GAINS.items():
         _set_joint_dynamics(joints[name])
         _position_actuator(spec, joints[name], kp, kd)
-    for name in ("left_wheel_roll_joint", "right_wheel_roll_joint"):
-        joints[name].damping = [5.0, 0.0, 0.0]  # wheels are not driven in this fixed-base task
+    # The base is driven kinematically through its planar joints: velocity servos stiff enough
+    # for 135 kg (time constant about 0.05 s). The wheels only spin to match, they do not
+    # touch the floor; wheel slip and traction are not modelled.
+    _velocity_actuator(spec, "base_x_joint", kv=3000.0, force=3000.0)
+    _velocity_actuator(spec, "base_y_joint", kv=3000.0, force=3000.0)
+    _velocity_actuator(spec, "base_yaw_joint", kv=600.0, force=1500.0)
+    for name in C.WHEEL_JOINTS:
+        _velocity_actuator(spec, name, kv=2.0, force=50.0)
 
     spec.body("head_yaw_link").add_camera(
         name="head", pos=[0.105, 0.0, 0.03], xyaxes=_tilted_camera_axes(25.0), fovy=75.0,
     )
 
 
-def _add_scene(spec: mujoco.MjSpec) -> None:
+# Collision bits: the floor only touches the can, so that the robot base can slide over it.
+_FLOOR_BITS = 2
+_CAN_BITS = 3
+
+# Room of the navigation scene (centre, half size) and the obstacles it holds.
+ROOM_CENTER = (1.5, 0.0)
+ROOM_HALF = (3.0, 3.0)
+N_OBSTACLES = 4
+WALL_HEIGHT = 1.0
+
+
+def _add_common_scene(spec: mujoco.MjSpec) -> None:
     world = spec.worldbody
     spec.add_texture(
         name="grid", type=mujoco.mjtTexture.mjTEXTURE_2D, builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
@@ -194,11 +253,11 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
         name="sky", type=mujoco.mjtTexture.mjTEXTURE_SKYBOX, builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
         rgb1=[0.75, 0.82, 0.9], rgb2=[0.35, 0.4, 0.5], width=128, height=128,
     )
-    floor_mat = spec.add_material(name="floor", texrepeat=[6, 6])
+    floor_mat = spec.add_material(name="floor", texrepeat=[12, 12])
     floor_mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = "grid"
     world.add_geom(
-        name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, pos=[0, 0, FLOOR_Z], size=[4, 4, 0.1],
-        material="floor",
+        name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, pos=[0, 0, FLOOR_Z], size=[8, 8, 0.1],
+        material="floor", contype=_FLOOR_BITS, conaffinity=_FLOOR_BITS,
     )
     for direction, intensity in (([0.2, 0.3, -1.0], 0.7), ([0.6, -0.5, -0.6], 0.35), ([-0.6, 0.2, -0.5], 0.3)):
         world.add_light(
@@ -208,18 +267,20 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
     spec.visual.headlight.ambient = [0.35, 0.35, 0.35]
     spec.visual.headlight.diffuse = [0.2, 0.2, 0.2]
 
+    # The table is a mocap body: fixed during an episode, movable between episodes.
     tx, ty = TABLE_CENTER_XY
-    world.add_geom(
+    table = world.add_body(name="table", pos=[tx, ty, 0.0], mocap=True)
+    table.add_geom(
         name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[tx, ty, TABLE_TOP_Z - TABLE_HALF[2]], size=list(TABLE_HALF),
+        pos=[0, 0, TABLE_TOP_Z - TABLE_HALF[2]], size=list(TABLE_HALF),
         rgba=[0.72, 0.58, 0.42, 1.0], friction=[1.0, 0.005, 0.0001],
     )
     leg_h = (TABLE_TOP_Z - 2 * TABLE_HALF[2] - FLOOR_Z) / 2
     for sx in (-1, 1):
         for sy in (-1, 1):
-            world.add_geom(
+            table.add_geom(
                 type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02, 0.02, leg_h],
-                pos=[tx + sx * (TABLE_HALF[0] - 0.04), ty + sy * (TABLE_HALF[1] - 0.04), FLOOR_Z + leg_h],
+                pos=[sx * (TABLE_HALF[0] - 0.04), sy * (TABLE_HALF[1] - 0.04), FLOOR_Z + leg_h],
                 rgba=[0.3, 0.3, 0.3, 1.0], contype=0, conaffinity=0,
             )
 
@@ -228,7 +289,7 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
     can.add_geom(
         name="can", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[CAN_RADIUS, CAN_HALF_HEIGHT, 0], mass=0.08,
         rgba=[0.85, 0.12, 0.12, 1.0], friction=[1.5, 0.02, 0.001], condim=4,
-        solref=GRASP_SOLREF, solimp=GRASP_SOLIMP,
+        solref=GRASP_SOLREF, solimp=GRASP_SOLIMP, contype=_CAN_BITS, conaffinity=_CAN_BITS,
     )
 
     target = world.add_body(name="target", pos=[0.45, 0.0, TABLE_TOP_Z + 0.001], mocap=True)
@@ -236,6 +297,28 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
         name="target", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[TARGET_RADIUS, 0.001, 0],
         rgba=[0.1, 0.7, 0.2, 1.0], contype=0, conaffinity=0,
     )
+
+
+def _add_room(spec: mujoco.MjSpec) -> None:
+    """Four walls and box obstacles; the environment places table and obstacles at reset."""
+    cx, cy = ROOM_CENTER
+    hx, hy = ROOM_HALF
+    walls = spec.worldbody.add_body(name="walls")
+    t, h = 0.05, WALL_HEIGHT / 2
+    for pos, size in (
+        ([cx + hx + t, cy, FLOOR_Z + h], [t, hy + 2 * t, h]),
+        ([cx - hx - t, cy, FLOOR_Z + h], [t, hy + 2 * t, h]),
+        ([cx, cy + hy + t, FLOOR_Z + h], [hx, t, h]),
+        ([cx, cy - hy - t, FLOOR_Z + h], [hx, t, h]),
+    ):
+        walls.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=pos, size=size, rgba=[0.85, 0.85, 0.8, 1.0])
+    colors = ([0.3, 0.45, 0.7, 1], [0.6, 0.4, 0.25, 1], [0.35, 0.6, 0.4, 1], [0.6, 0.6, 0.3, 1])
+    for i in range(N_OBSTACLES):
+        body = spec.worldbody.add_body(name=f"obstacle_{i}", pos=[cx, cy + 10.0 + i, 0], mocap=True)
+        body.add_geom(
+            name=f"obstacle_{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.25, 0.25, 0.4],
+            pos=[0, 0, FLOOR_Z + 0.4], rgba=colors[i % len(colors)],
+        )
 
 
 # Geom group of the teleoperation targets: drawn in the viewer, not by the policy cameras.
@@ -256,7 +339,12 @@ def _add_teleop_targets(spec: mujoco.MjSpec) -> None:
         )
 
 
-def build_spec(teleop_targets: bool = False) -> mujoco.MjSpec:
+SCENES = ("tabletop", "room")
+
+
+def build_spec(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.MjSpec:
+    if scene not in SCENES:
+        raise ValueError(f"unknown scene {scene!r}, expected one of {SCENES}")
     spec = _robot_spec()
     spec.option.timestep = TIMESTEP
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
@@ -265,16 +353,18 @@ def build_spec(teleop_targets: bool = False) -> mujoco.MjSpec:
     spec.visual.global_.offwidth = 1280
     spec.visual.global_.offheight = 960
     _add_robot_extras(spec)
-    _add_scene(spec)
+    _add_common_scene(spec)
+    if scene == "room":
+        _add_room(spec)
     if teleop_targets:
         _add_teleop_targets(spec)
     return spec
 
 
-def build_model(teleop_targets: bool = False) -> mujoco.MjModel:
+def build_model(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.MjModel:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return build_spec(teleop_targets).compile()
+        return build_spec(scene, teleop_targets).compile()
 
 
 def joint_qpos_addr(model: mujoco.MjModel, names) -> np.ndarray:

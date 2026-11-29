@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from h2d_skill import constants as C
-from h2d_skill.env import H2DPickPlaceEnv
+from h2d_skill.env import H2DEnv, H2DNavigateEnv, H2DPickPlaceEnv
 from h2d_skill.ik import ArmIK
 
 GRASP_DZ = 0.01  # grasp point above the can centre
@@ -90,3 +90,14 @@ class ScriptedExpert:
             self._from_pos, self._from_closure = seg.pos, seg.closure
             self._seg, self._t = self._seg + 1, 0
         return action
+
+
+def make_expert(env: H2DEnv, rng: np.random.Generator | None = None, jitter: float = 0.0):
+    """Scripted expert for the task of `env`; `jitter` adds variation between demonstrations."""
+    if isinstance(env, H2DNavigateEnv):
+        from h2d_skill.navigation import NavigationExpert
+
+        return NavigationExpert(env, rng, jitter=jitter)
+    if isinstance(env, H2DPickPlaceEnv):
+        return ScriptedExpert(env, rng, jitter=0.01 * jitter)
+    raise TypeError(f"no expert for {type(env).__name__}")

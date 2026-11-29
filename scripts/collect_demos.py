@@ -1,6 +1,7 @@
 """Records scripted demonstrations into a LeRobotDataset (v3). All data is synthetic.
 
     MUJOCO_GL=egl uv run --extra lerobot python scripts/collect_demos.py --episodes 150
+    MUJOCO_GL=egl uv run --extra lerobot python scripts/collect_demos.py --task navigate --episodes 150
 """
 
 from __future__ import annotations
@@ -16,8 +17,8 @@ import numpy as np
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
 from h2d_skill import constants as C
-from h2d_skill.env import H2DPickPlaceEnv
-from h2d_skill.expert import ScriptedExpert
+from h2d_skill.env import TASKS, make_env
+from h2d_skill.expert import make_expert
 
 
 def features(image_size: tuple[int, int]) -> dict:
@@ -32,15 +33,18 @@ def features(image_size: tuple[int, int]) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--repo-id", default="local/h2d_pick_place")
-    parser.add_argument("--root", type=Path, default=Path("data/h2d_pick_place"))
+    parser.add_argument("--task", choices=list(TASKS), default="pick_place")
+    parser.add_argument("--repo-id", default=None, help="default: local/h2d_<task>")
+    parser.add_argument("--root", type=Path, default=None, help="default: data/h2d_<task>")
     parser.add_argument("--episodes", type=int, default=150)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--height", type=int, default=240)
     parser.add_argument("--width", type=int, default=320)
-    parser.add_argument("--jitter", type=float, default=0.01, help="waypoint noise in metres")
+    parser.add_argument("--jitter", type=float, default=1.0, help="variation between demonstrations (0 = none)")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
+    args.repo_id = args.repo_id or f"local/h2d_{args.task}"
+    args.root = args.root or Path(f"data/h2d_{args.task}")
 
     if args.root.exists():
         if not args.overwrite:
@@ -48,8 +52,8 @@ def main() -> None:
         shutil.rmtree(args.root)
 
     size = (args.height, args.width)
-    env = H2DPickPlaceEnv(image_size=size)
-    expert = ScriptedExpert(env, np.random.default_rng(args.seed), jitter=args.jitter)
+    env = make_env(args.task, image_size=size)
+    expert = make_expert(env, np.random.default_rng(args.seed), jitter=args.jitter)
     dataset = LeRobotDataset.create(
         repo_id=args.repo_id, fps=C.FPS, features=features(size), root=args.root,
         robot_type="unitree_h2d_sim", use_videos=True,
@@ -60,9 +64,10 @@ def main() -> None:
         obs, _ = env.reset(seed=args.seed + attempts)
         attempts += 1
         expert.reset()
-        success = False
-        # Keep recording until the expert is back at the home pose, also after success.
-        while not expert.done:
+        success, collided, steps = False, False, 0
+        # Keep recording until the expert has finished (arm back home, base stopped), also after success.
+        while not expert.done and steps < env.max_episode_steps:
+            steps += 1
             action = expert.act()
             dataset.add_frame(
                 {
@@ -72,12 +77,13 @@ def main() -> None:
                     "task": env.task,
                 }
             )
-            obs, _, terminated, _, _ = env.step(action)
+            obs, _, terminated, _, info = env.step(action)
             success = success or terminated
-        if success:
+            collided = collided or (args.task == "navigate" and info["collisions"] > 0)
+        if success and not collided:
             dataset.save_episode()
             saved += 1
-            print(f"episode {saved}/{args.episodes} saved ({env.side} arm)", flush=True)
+            print(f"episode {saved}/{args.episodes} saved", flush=True)
         else:
             dataset.clear_episode_buffer()
             print(f"attempt {attempts} failed: discarded", flush=True)

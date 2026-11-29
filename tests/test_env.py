@@ -30,8 +30,9 @@ def run_expert(env, seed, side):
 
 def test_layout(env):
     obs, info = env.reset(seed=0)
-    assert env.model.nu == C.ACTION_DIM + len(C.HELD_JOINTS) == 32
-    assert obs["agent_pos"].shape == (28,) and obs["agent_pos"].dtype == np.float32
+    # 28 arm and hand servos, 4 held joints, 3 base and 2 wheel velocity servos
+    assert env.model.nu == len(C.JOINT_NAMES) + len(C.HELD_JOINTS) + 3 + 2 == 37
+    assert obs["agent_pos"].shape == (30,) and obs["agent_pos"].dtype == np.float32
     assert set(obs["pixels"]) == set(C.CAMERAS)
     assert obs["pixels"]["head"].shape == (96, 128, 3)
     assert env.action_space.contains(env.home_action())
@@ -43,9 +44,10 @@ def test_home_pose_is_held(env):
     for _ in range(30):
         obs, reward, terminated, _, _ = env.step(env.home_action())
     error = np.abs(obs["agent_pos"] - env.home_action())
+    assert error[28:].max() < 0.01  # base still
     assert error[:14].max() < 0.03  # arms (PD with Unitree gains and joint friction)
     # Hands: joint friction loss (0.2 Nm) over kp (1.5) leaves a dead band of about 0.13 rad.
-    assert error[14:].max() < 0.15
+    assert error[14:28].max() < 0.15
     assert reward == 0.0 and not terminated
 
 
