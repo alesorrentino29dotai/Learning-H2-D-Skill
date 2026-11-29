@@ -8,3 +8,4 @@ wandb/
 .pytest_cache/
 MUJOCO_LOG.TXT
 reports/
+!docs/media/*.mp4
