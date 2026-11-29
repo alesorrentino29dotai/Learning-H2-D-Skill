@@ -29,6 +29,10 @@ Simulation render: simulated lidar scan over the room layout, and colour and dep
 
 Simulation render: head camera under nominal conditions and under the `combined` perturbation of the deployment simulation (dimmer light, shifted camera, pixel noise).
 
+<img src="docs/media/slam_map.png" alt="Occupancy map from slam_toolbox" width="360">
+
+Simulation output: occupancy map built by slam_toolbox from the simulated chassis lidar (ROS 2 stack in `ros/`, room seed 4). Saved from a run of that stack, not produced by `scripts/make_media.py`.
+
 ## What is here
 
 Three layers and a validation suite; see [docs/architecture.md](docs/architecture.md).
