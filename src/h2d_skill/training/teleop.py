@@ -12,9 +12,9 @@ from dataclasses import dataclass
 import mujoco
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill.env import H2DEnv
-from h2d_skill.ik import ArmIK
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import H2DEnv
+from h2d_skill.sim.ik import ArmIK
 
 HAND_TRAVEL_TIME = 0.5  # s to go from open to closed
 MOVE_STEP = 0.01  # m per key press

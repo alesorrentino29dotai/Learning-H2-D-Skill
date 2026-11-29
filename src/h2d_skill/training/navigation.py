@@ -11,8 +11,8 @@ import math
 
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill.env import ROBOT_RADIUS, ROOM_X, ROOM_Y, H2DNavigateEnv, _clearance, wrap_angle
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import ROBOT_RADIUS, ROOM_X, ROOM_Y, H2DNavigateEnv, _clearance, wrap_angle
 
 GRID = 0.05  # m per cell
 PLAN_RADIUS = ROBOT_RADIUS + 0.05  # inflation of obstacles and walls

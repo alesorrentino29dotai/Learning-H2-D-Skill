@@ -36,10 +36,10 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import mujoco
 import mujoco.viewer
 
-from h2d_skill import constants as C
-from h2d_skill import model as M
-from h2d_skill.env import TASKS, H2DNavigateEnv, make_env
-from h2d_skill.teleop import KEY_HELP, KeyboardCommands, TeleopController
+from h2d_skill.sim import constants as C
+from h2d_skill.sim import model as M
+from h2d_skill.training.envs import TASKS, H2DNavigateEnv, make_env
+from h2d_skill.training.teleop import KEY_HELP, KeyboardCommands, TeleopController
 
 INSET = (120, 160)  # camera inset height, width
 

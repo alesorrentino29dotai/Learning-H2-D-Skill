@@ -18,8 +18,8 @@ import torch
 from lerobot.configs.policies import PreTrainedConfig
 from lerobot.policies.factory import get_policy_class, make_pre_post_processors
 
-from h2d_skill import constants as C
-from h2d_skill.env import TASKS, make_env
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import TASKS, make_env
 
 
 def to_batch(obs: dict, task: str, device: torch.device) -> dict:

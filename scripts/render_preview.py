@@ -14,9 +14,9 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import imageio.v3 as iio
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill.env import TASKS, make_env
-from h2d_skill.expert import make_expert
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import TASKS, make_env
+from h2d_skill.training.experts import make_expert
 
 
 def main() -> None:

@@ -14,10 +14,10 @@ import gymnasium as gym
 import mujoco
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill import model as M
-from h2d_skill.base import BaseResponse
-from h2d_skill.ik import ArmIK
+from h2d_skill.sim import constants as C
+from h2d_skill.sim import model as M
+from h2d_skill.sim.base import BaseResponse
+from h2d_skill.sim.ik import ArmIK
 
 N_SUBSTEPS = round(1.0 / (C.FPS * M.TIMESTEP))
 # Grasp-point position of the retracted "home" pose, in the robot frame (y mirrored for the right arm).

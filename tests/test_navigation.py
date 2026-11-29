@@ -6,10 +6,10 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np
 import pytest
 
-from h2d_skill import constants as C
-from h2d_skill.base import BaseResponse
-from h2d_skill.env import H2DNavigateEnv
-from h2d_skill.navigation import NavigationExpert
+from h2d_skill.sim import constants as C
+from h2d_skill.sim.base import BaseResponse
+from h2d_skill.training.envs import H2DNavigateEnv
+from h2d_skill.training.navigation import NavigationExpert
 
 
 @pytest.fixture(scope="module")

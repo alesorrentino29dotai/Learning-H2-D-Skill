@@ -5,10 +5,10 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np
 import pytest
 
-from h2d_skill import constants as C
-from h2d_skill import model as M
-from h2d_skill.env import H2DPickPlaceEnv
-from h2d_skill.teleop import TeleopController
+from h2d_skill.sim import constants as C
+from h2d_skill.sim import model as M
+from h2d_skill.training.envs import H2DPickPlaceEnv
+from h2d_skill.training.teleop import TeleopController
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +51,7 @@ def test_targets_are_hidden_from_policy_cameras(teleop):
 
 
 def test_keyboard_moves_target_and_closes_hand(teleop):
-    from h2d_skill import teleop as T
+    from h2d_skill.training import teleop as T
 
     teleop.reset(seed=0)
     keys = T.KeyboardCommands(teleop)

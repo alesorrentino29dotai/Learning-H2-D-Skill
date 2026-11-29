@@ -16,9 +16,10 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-from h2d_skill import constants as C
-from h2d_skill.env import TASKS, make_env
-from h2d_skill.expert import make_expert
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import TASKS, make_env
+from h2d_skill.training.experts import make_expert
+from h2d_skill.vv.scenarios import VV_SEED_START
 
 
 def features(image_size: tuple[int, int]) -> dict:
@@ -45,6 +46,9 @@ def main() -> None:
     args = parser.parse_args()
     args.repo_id = args.repo_id or f"local/h2d_{args.task}"
     args.root = args.root or Path(f"data/h2d_{args.task}")
+
+    if args.seed + 10 * args.episodes >= VV_SEED_START:
+        raise SystemExit(f"seeds from {VV_SEED_START} on are reserved for validation: use a lower --seed")
 
     if args.root.exists():
         if not args.overwrite:

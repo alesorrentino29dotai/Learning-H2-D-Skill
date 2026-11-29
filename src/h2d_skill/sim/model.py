@@ -24,7 +24,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from h2d_skill import constants as C
+from h2d_skill.sim import constants as C
 
 ASSET_DIR = Path(__file__).parent / "assets"
 H2D_URDF = ASSET_DIR / "h2d" / "h2d.urdf"
@@ -178,6 +178,34 @@ def _set_joint_dynamics(joint, frictionloss: float = JOINT_FRICTIONLOSS) -> None
     joint.frictionloss = frictionloss
 
 
+# Chassis sensors of the H2-D Flagship. Unitree lists them (1 lidar, 1 depth camera,
+# 2 ultrasonic sensors, 2 collision sensors) but publishes neither models nor positions: the
+# poses below are estimates on the front of the base mesh (x up to 0.296 m), with the lidar
+# low at the front as on the G1-D (its URDF has Lidar_Link about 0.1 m up, near the front).
+CHASSIS_LIDAR_POS = (0.30, 0.0, 0.05)
+CHASSIS_DEPTH_POS = (0.30, 0.0, 0.40)
+CHASSIS_DEPTH_TILT = 30.0  # degrees down
+CHASSIS_DEPTH_FOVY = 58.0  # degrees
+ULTRASONIC_POS = {"left": (0.30, 0.20, 0.15), "right": (0.30, -0.20, 0.15)}
+ULTRASONIC_YAW = {"left": 0.35, "right": -0.35}  # rad, toward the corners
+
+
+def _add_chassis_sensors(spec: mujoco.MjSpec) -> None:
+    base = spec.body("base_link")
+    base.add_site(name="lidar", pos=list(CHASSIS_LIDAR_POS), size=[0.01, 0, 0], rgba=[0, 0, 0, 0])
+    base.add_site(name="imu", pos=[0, 0, 0.2], size=[0.01, 0, 0], rgba=[0, 0, 0, 0])
+    base.add_camera(
+        name="chassis_depth", pos=list(CHASSIS_DEPTH_POS),
+        xyaxes=_tilted_camera_axes(CHASSIS_DEPTH_TILT), fovy=CHASSIS_DEPTH_FOVY,
+    )
+    for side, pos in ULTRASONIC_POS.items():
+        yaw = ULTRASONIC_YAW[side]
+        base.add_site(
+            name=f"ultrasonic_{side}", pos=list(pos), size=[0.01, 0, 0], rgba=[0, 0, 0, 0],
+            quat=[math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)],
+        )
+
+
 def _add_robot_extras(spec: mujoco.MjSpec) -> None:
     joints = {j.name: j for j in spec.joints}
 
@@ -230,6 +258,7 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
     spec.body("head_yaw_link").add_camera(
         name="head", pos=[0.105, 0.0, 0.03], xyaxes=_tilted_camera_axes(25.0), fovy=75.0,
     )
+    _add_chassis_sensors(spec)
 
 
 # Collision bits: the floor only touches the can, so that the robot base can slide over it.
@@ -321,6 +350,19 @@ def _add_room(spec: mujoco.MjSpec) -> None:
         )
 
 
+# Geom group of the static and movable scene (floor, walls, obstacles, table, can): what the
+# simulated lidar can see. Rendered by the cameras like group 0.
+SCENE_GROUP = 1
+_SCENE_BODIES = ("world", "walls", "table", "can", "target")
+
+
+def _mark_scene_geoms(spec: mujoco.MjSpec) -> None:
+    for geom in spec.geoms:
+        body = geom.parent.name
+        if body in _SCENE_BODIES or body.startswith("obstacle_"):
+            geom.group = SCENE_GROUP
+
+
 # Geom group of the teleoperation targets: drawn in the viewer, not by the policy cameras.
 TELEOP_GROUP = 4
 
@@ -356,6 +398,7 @@ def build_spec(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.
     _add_common_scene(spec)
     if scene == "room":
         _add_room(spec)
+    _mark_scene_geoms(spec)
     if teleop_targets:
         _add_teleop_targets(spec)
     return spec

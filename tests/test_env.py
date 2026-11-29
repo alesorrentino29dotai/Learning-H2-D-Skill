@@ -5,9 +5,9 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import numpy as np
 import pytest
 
-from h2d_skill import constants as C
-from h2d_skill.env import H2DPickPlaceEnv
-from h2d_skill.expert import ScriptedExpert
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import H2DPickPlaceEnv
+from h2d_skill.training.experts import ScriptedExpert
 
 
 @pytest.fixture(scope="module")

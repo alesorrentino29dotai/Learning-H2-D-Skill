@@ -10,9 +10,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill.env import H2DEnv, H2DNavigateEnv, H2DPickPlaceEnv
-from h2d_skill.ik import ArmIK
+from h2d_skill.sim import constants as C
+from h2d_skill.training.envs import H2DEnv, H2DNavigateEnv, H2DPickPlaceEnv
+from h2d_skill.sim.ik import ArmIK
 
 GRASP_DZ = 0.01  # grasp point above the can centre
 STANDOFF = 0.09  # the palm faces inward, so the hand approaches the can sideways (along y)
@@ -95,7 +95,7 @@ class ScriptedExpert:
 def make_expert(env: H2DEnv, rng: np.random.Generator | None = None, jitter: float = 0.0):
     """Scripted expert for the task of `env`; `jitter` adds variation between demonstrations."""
     if isinstance(env, H2DNavigateEnv):
-        from h2d_skill.navigation import NavigationExpert
+        from h2d_skill.training.navigation import NavigationExpert
 
         return NavigationExpert(env, rng, jitter=jitter)
     if isinstance(env, H2DPickPlaceEnv):

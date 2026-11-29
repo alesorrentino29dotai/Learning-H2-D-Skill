@@ -5,8 +5,8 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 
-from h2d_skill import constants as C
-from h2d_skill import model as M
+from h2d_skill.sim import constants as C
+from h2d_skill.sim import model as M
 
 
 class ArmIK:
