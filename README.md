@@ -42,7 +42,7 @@ Taken from Unitree:
 |---|---|---|
 | Arm PD gains | shoulder and elbow kp 140, kd 3; wrist kp 50, kd 2 | `xr_teleoperate`, `H2_ArmController` |
 | Dex3-1 PD gains | kp 1.5, kd 0.2 | `xr_teleoperate`, `Dex3_1_Controller` |
-| Joint damping, armature, friction loss | 0.05, 0.01, 0.2 on every joint | `unitree_mujoco` (generic values used for G1 and H2, not measured) |
+| Joint damping, armature, friction loss | 0.05, 0.01, 0.2 on every joint except the friction loss of the fingers | `unitree_mujoco` (generic values used for G1 and H2, not measured) |
 | Torque limits, joint ranges, masses, inertias | as in the URDFs | `unitree_ros` |
 | Gravity compensation of the arms | ideal (`gravcomp`) | stands in for the RNEA feed-forward that `xr_teleoperate` sends |
 
@@ -51,6 +51,10 @@ identification on the robot.
 
 Chosen for this prototype:
 
+- friction loss of the finger joints 0.02 Nm instead of 0.2 (the generic value is meant for
+  the large arm and leg motors);
+- stiffer contact between fingers and can (`solref` 0.005 s instead of MuJoCo's 0.02 s):
+  with the default the can crept out of the grasp when the arm moved fast;
 - the Dex3 mount on the H2-D wrist (the Dex1 flange, with the lateral offset used on the G1);
 - stiff PD on the joints held still (waist, head) and on nothing else;
 - camera positions and fields of view;
@@ -67,12 +71,23 @@ To get a feel for the physics before collecting data, drive the robot yourself
 uv run python scripts/teleop.py
 ```
 
-Double-click the blue (left) or orange (right) sphere to select a hand target, then
-Ctrl + right-drag moves it and Ctrl + left-drag rotates it. Left and right arrows close or
-open the hands, Up loads a new random scene, Down puts the targets back on the hands,
-Page Up / Page Down roll the target, Space pauses. The overlay shows finger tracking error,
-grip force on the can and whether the target is reachable; the strip at the bottom shows
-the three policy cameras. F toggles the contact-force arrows.
+The keyboard acts on the active arm (marked `>` in the overlay):
+
+| Key | Action |
+|---|---|
+| arrows | move the target forward / back / left / right by 1 cm |
+| Page Up / Page Down | move it up / down by 1 cm |
+| Home / End | close / open the hand by a quarter |
+| Insert | switch between left and right arm |
+| F9 / F10 | roll the wrist by 10 degrees |
+| F8 | put the targets back on the hands |
+| Delete | new random scene |
+| Space | pause the physics |
+
+With the mouse, double-click the blue (left) or orange (right) sphere, then Ctrl +
+right-drag moves it in the view plane and Ctrl + left-drag rotates it. The overlay shows
+finger tracking error, grip force on the can and whether the target is reachable; the
+strip at the bottom shows the three policy cameras. F toggles the contact-force arrows.
 
 ## Setup
 
@@ -121,7 +136,9 @@ Checked on a laptop (RTX 5070, 8 GB) with MuJoCo 4.0.1 and LeRobot 0.7.0, with t
 Unitree gains above:
 
 - the scripted expert succeeds in 60 of 60 episodes (arm tracking error median 0.02 rad;
-  finger error median 0.2 rad, mostly the friction dead band of the soft hand PD);
+  finger error median 0.2 rad, the fingers stopped by the can short of the closed posture);
+- a scripted grasp holds while the arm shakes the can by ±5 cm at 0.4 m/s: the can moves
+  0.5 cm in the hand;
 - teleoperation runs in real time (about 2 ms per 33 ms control period).
 
 Earlier, with stiffer hand-picked gains, a π0.5 fine-tuning (`MODE=expert`, batch 4) ran

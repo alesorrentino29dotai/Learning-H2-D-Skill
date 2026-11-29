@@ -4,7 +4,8 @@ Taken from Unitree:
 - PD gains of arms and hands: unitreerobotics/xr_teleoperate (H2_ArmController and
   Dex3_1_Controller), the software Unitree uses to teleoperate the real robot;
 - joint damping, armature and friction loss: the generic values that
-  unitreerobotics/unitree_mujoco uses for every joint of G1 and H2 (not measured);
+  unitreerobotics/unitree_mujoco uses for every joint of G1 and H2 (not measured),
+  except the friction loss of the finger joints (see HAND_FRICTIONLOSS);
 - gravity compensation: xr_teleoperate adds the gravity torque of the arms as feed-forward.
 
 Chosen for this prototype: the Dex3 mount on the H2-D wrist, the gains of the held joints,
@@ -58,6 +59,16 @@ _HAND_GAINS = (1.5, 0.2)  # xr_teleoperate Dex3_1_Controller
 JOINT_DAMPING = 0.05
 JOINT_ARMATURE = 0.01
 JOINT_FRICTIONLOSS = 0.2
+# Dex3 finger joints: the generic 0.2 Nm, meant for the large arm and leg motors, is a large
+# fraction of what kp 1.5 produces (a 0.13 rad dead band) and made grasps slip. 0.02 Nm is
+# an estimate of this prototype, not a Unitree value; it needs a measurement on a real hand.
+HAND_FRICTIONLOSS = 0.02
+# Contact of fingers and can: stiffer and harder than MuJoCo's default (solref 0.02), which
+# let the can sink into the finger hulls and creep out of the grasp when the arm moved fast.
+# Time constant 0.005 s stays above twice the timestep, as MuJoCo requires for stability.
+GRASP_SOLREF = [0.005, 1.0]
+GRASP_SOLIMP = [0.95, 0.99, 0.001, 0.5, 2.0]
+
 # Joints held still in this task (not commanded by the policy): stiff, chosen here.
 _HELD_GAINS = {
     "waist_heave_joint": (40000.0, 4000.0),
@@ -119,10 +130,10 @@ def _tilted_camera_axes(tilt_down_deg: float) -> list[float]:
     return [0.0, -1.0, 0.0, math.sin(a), 0.0, math.cos(a)]
 
 
-def _set_joint_dynamics(joint) -> None:
+def _set_joint_dynamics(joint, frictionloss: float = JOINT_FRICTIONLOSS) -> None:
     joint.damping = [JOINT_DAMPING, 0.0, 0.0]  # (MuJoCo 4: polynomial damping)
     joint.armature = JOINT_ARMATURE
-    joint.frictionloss = JOINT_FRICTIONLOSS
+    joint.frictionloss = frictionloss
 
 
 def _add_robot_extras(spec: mujoco.MjSpec) -> None:
@@ -138,6 +149,7 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
             if "_hand_" in geom.parent.name:
                 geom.friction = [1.5, 0.02, 0.001]
                 geom.condim = 4
+                geom.solref, geom.solimp = GRASP_SOLREF, GRASP_SOLIMP
         else:
             geom.group = 0
     for body in spec.bodies:
@@ -151,7 +163,7 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
             _position_actuator(spec, joint, kp, kd)
         kp, kd = _HAND_GAINS
         for name in C.hand_joints(side):
-            _set_joint_dynamics(joints[name])
+            _set_joint_dynamics(joints[name], HAND_FRICTIONLOSS)
             _position_actuator(spec, joints[name], kp, kd)
 
         palm = spec.body(f"{side}_hand_palm_link")
@@ -216,6 +228,7 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
     can.add_geom(
         name="can", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[CAN_RADIUS, CAN_HALF_HEIGHT, 0], mass=0.08,
         rgba=[0.85, 0.12, 0.12, 1.0], friction=[1.5, 0.02, 0.001], condim=4,
+        solref=GRASP_SOLREF, solimp=GRASP_SOLIMP,
     )
 
     target = world.add_body(name="target", pos=[0.45, 0.0, TABLE_TOP_Z + 0.001], mocap=True)

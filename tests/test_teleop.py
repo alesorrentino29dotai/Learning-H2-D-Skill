@@ -48,3 +48,23 @@ def test_targets_are_hidden_from_policy_cameras(teleop):
     m = teleop.env.model
     groups = {int(m.geom_group[g]) for g in range(m.ngeom) if m.body(m.geom_bodyid[g]).name.endswith("_target")}
     assert groups == {M.TELEOP_GROUP}
+
+
+def test_keyboard_moves_target_and_closes_hand(teleop):
+    from h2d_skill import teleop as T
+
+    teleop.reset(seed=0)
+    keys = T.KeyboardCommands(teleop)
+    start, _ = teleop.target("left")
+    for key in (T.KEY_UP, T.KEY_UP, T.KEY_LEFT, T.KEY_PAGE_DOWN):
+        keys.handle(key)
+    np.testing.assert_allclose(teleop.target("left")[0] - start, [0.02, 0.01, -0.01], atol=1e-9)
+    keys.handle(T.KEY_HOME)
+    keys.handle(T.KEY_HOME)
+    assert teleop.closure_goal["left"] == pytest.approx(0.5)
+    keys.handle(T.KEY_INSERT)
+    keys.handle(T.KEY_HOME)
+    assert keys.side == "right" and teleop.closure_goal["right"] == pytest.approx(0.25)
+    for _ in range(30):
+        teleop.tick()
+    assert teleop.closure["left"] == pytest.approx(0.5)

@@ -17,6 +17,20 @@ from h2d_skill.env import H2DPickPlaceEnv
 from h2d_skill.ik import ArmIK
 
 HAND_TRAVEL_TIME = 0.5  # s to go from open to closed
+MOVE_STEP = 0.01  # m per key press
+HAND_STEP = 0.25  # closure per key press
+ROLL_STEP = 0.1745  # rad (10 degrees) per key press
+
+# GLFW key codes, as passed to the viewer's key callback.
+KEY_SPACE, KEY_INSERT, KEY_DELETE = 32, 260, 261
+KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP = 262, 263, 264, 265
+KEY_PAGE_UP, KEY_PAGE_DOWN, KEY_HOME, KEY_END = 266, 267, 268, 269
+KEY_F8, KEY_F9, KEY_F10 = 297, 298, 299
+
+KEY_HELP = (
+    "arrows: target forward/back/left/right   PgUp/PgDn: up/down   Home/End: close/open hand\n"
+    "Insert: switch arm   F9/F10: roll wrist   F8: targets on hands   Delete: new scene   Space: pause"
+)
 
 
 @dataclass
@@ -36,14 +50,14 @@ class TeleopController:
         self._ik = {side: ArmIK(m, side) for side in C.SIDES}
         self._step = 1.0 / (HAND_TRAVEL_TIME * C.FPS)
         self.closure = {side: 0.0 for side in C.SIDES}
-        self.closing = {side: False for side in C.SIDES}
+        self.closure_goal = {side: 0.0 for side in C.SIDES}
         self.action = env.home_action()
         self.ik_error = {side: 0.0 for side in C.SIDES}
 
     def reset(self, seed: int | None = None, side: str | None = None) -> dict:
         _, info = self.env.reset(seed=seed, options={"side": side})
         self.closure = {s: 0.0 for s in C.SIDES}
-        self.closing = {s: False for s in C.SIDES}
+        self.closure_goal = {s: 0.0 for s in C.SIDES}
         self.action = self.env.home_action()
         self.targets_home()
         return info
@@ -59,7 +73,16 @@ class TeleopController:
             d.mocap_quat[self._mocap[side]] = quat
 
     def toggle_hand(self, side: str) -> None:
-        self.closing[side] = not self.closing[side]
+        self.closure_goal[side] = 0.0 if self.closure_goal[side] > 0.5 else 1.0
+
+    def adjust_hand(self, side: str, delta: float) -> None:
+        """Moves the hand closure goal by `delta` (0 open .. 1 closed)."""
+        self.closure_goal[side] = float(np.clip(self.closure_goal[side] + delta, 0.0, 1.0))
+
+    def move_target(self, side: str, delta) -> None:
+        """Moves a target by `delta` metres in the robot frame (x forward, y left, z up)."""
+        pos, _ = self.target(side)
+        self.set_target(side, pos + np.asarray(delta, dtype=float))
 
     def target(self, side: str) -> tuple[np.ndarray, np.ndarray]:
         d = self.env.data
@@ -79,7 +102,7 @@ class TeleopController:
             q, err = self._ik[side].solve(pos, quat, iters=10)
             action[C.ARM_SLICE[side]] = q
             self.ik_error[side] = err
-            goal = 1.0 if self.closing[side] else 0.0
+            goal = self.closure_goal[side]
             self.closure[side] += float(np.clip(goal - self.closure[side], -self._step, self._step))
             c = self.closure[side]
             action[C.HAND_SLICE[side]] = (1 - c) * np.array(C.HAND_OPEN[side]) + c * np.array(C.HAND_CLOSED[side])
@@ -102,3 +125,38 @@ class TeleopController:
         out = np.zeros(4)
         mujoco.mju_mulQuat(out, quat, delta)
         self.set_target(side, self.target(side)[0], out)
+
+
+class KeyboardCommands:
+    """Maps viewer key presses to teleoperation commands for one active arm at a time."""
+
+    def __init__(self, teleop: TeleopController, seed: int = 0):
+        self.teleop = teleop
+        self.side = "left"
+        self.seed = seed
+        self.paused = False
+
+    def handle(self, key: int) -> None:
+        t, side = self.teleop, self.side
+        moves = {
+            KEY_UP: (MOVE_STEP, 0, 0), KEY_DOWN: (-MOVE_STEP, 0, 0),
+            KEY_LEFT: (0, MOVE_STEP, 0), KEY_RIGHT: (0, -MOVE_STEP, 0),
+            KEY_PAGE_UP: (0, 0, MOVE_STEP), KEY_PAGE_DOWN: (0, 0, -MOVE_STEP),
+        }
+        if key in moves:
+            t.move_target(side, moves[key])
+        elif key == KEY_HOME:
+            t.adjust_hand(side, HAND_STEP)
+        elif key == KEY_END:
+            t.adjust_hand(side, -HAND_STEP)
+        elif key == KEY_INSERT:
+            self.side = "right" if side == "left" else "left"
+        elif key in (KEY_F9, KEY_F10):
+            t.rotate_target(side, "x", ROLL_STEP if key == KEY_F9 else -ROLL_STEP)
+        elif key == KEY_F8:
+            t.targets_home()
+        elif key == KEY_DELETE:
+            self.seed += 1
+            t.reset(seed=self.seed)
+        elif key == KEY_SPACE:
+            self.paused = not self.paused
