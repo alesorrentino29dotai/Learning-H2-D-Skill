@@ -1,0 +1,27 @@
+[project]
+name = "learning-h2d-skill"
+version = "0.1.0"
+description = "Prototype: pi0.5 fine-tuning on a simulated Unitree H2-D (MuJoCo + LeRobot)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mujoco>=4.0",
+    "numpy>=1.26",
+    "gymnasium>=1.0",
+    "imageio>=2.34",
+]
+
+[project.optional-dependencies]
+# Dataset recording, training and evaluation. Heavy (PyTorch): on the GPU box use `uv sync --extra lerobot`.
+lerobot = ["lerobot[pi,dataset,training,peft]>=0.7"]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/h2d_skill"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
