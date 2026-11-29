@@ -63,7 +63,7 @@ uv sync --extra dev --extra lerobot
    MUJOCO_GL=egl uv run python scripts/collect_demos.py --episodes 150
    ```
 
-2. **Fine-tune π0.5** on a GPU with at least 32 GB. The base checkpoint is
+2. **Fine-tune π0.5** on a GPU with at least 16 GB (24 GB to evaluate alongside). The base checkpoint is
    `lerobot/pi05_base`; its tokenizer comes from the gated `google/paligemma-3b-pt-224`
    repository, so accept its terms and run `hf auth login` first.
 
@@ -88,11 +88,17 @@ Checked on a laptop (RTX 5070, 8 GB) with MuJoCo 4.0.1 and LeRobot 0.7.0:
 - dataset recording, `lerobot-train` and `eval_policy.py` run end to end with a small ACT
   policy (a 100-step smoke run, which is not expected to solve the task).
 
+- π0.5 fine-tuning (`MODE=expert`, batch size 4) runs on an RTX 5090 at about 1.9 steps/s
+  using about 13 GB; evaluating a checkpoint next to it needs about 10 GB more.
+
 Not done yet:
 
-- π0.5 fine-tuning has not been run; whether it fits in 32 GB is unknown;
-- no trained checkpoint, so no success rate for a learned policy;
+- no success rate for a trained π0.5 policy yet;
+- `MODE=lora` has not been run;
 - mobile base, waist and head are not part of the action space.
+
+To watch a training, `scripts/watch_checkpoints.sh RUN_DIR` evaluates each new checkpoint
+and saves head-camera videos under `RUN_DIR/eval/`.
 
 ## Assets and licence
 
