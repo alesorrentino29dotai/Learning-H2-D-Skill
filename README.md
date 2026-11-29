@@ -5,7 +5,29 @@
 [LeRobot](https://github.com/huggingface/lerobot). Throwaway research code: the simulation
 has not been validated against the real robot and all data is synthetic.
 
-![Scene overview and the three policy cameras](docs/preview.png)
+![Simulation render: the H2-D in the navigation room, with the planned path to the table](docs/preview.png)
+
+## Gallery
+
+All images are renders of the MuJoCo simulation (scripted experts, synthetic data), not
+recordings of the real robot. Regenerate them with `MUJOCO_GL=egl uv run python scripts/make_media.py`.
+
+| | |
+|---|---|
+| ![Pick and place](docs/media/pick_place.gif) | ![Navigation](docs/media/navigation.gif) |
+| Simulation render: scripted pick-and-place episode, external view. | Simulation render: scripted navigation episode at 2x speed; top view with the A* path (blue) and the driven track (orange), next to the head camera. |
+
+![Policy cameras at the grasp](docs/media/pick_place_cameras.png)
+
+Simulation render: the three policy cameras (`head`, `wrist_left`, `wrist_right`) as the can leaves the table.
+
+![Chassis sensors](docs/media/chassis_sensors.png)
+
+Simulation render: simulated lidar scan over the room layout, and colour and depth images of the chassis camera.
+
+![Deployment simulation](docs/media/deploy_perturbation.png)
+
+Simulation render: head camera under nominal conditions and under the `combined` perturbation of the deployment simulation (dimmer light, shifted camera, pixel noise).
 
 ## What is here
 
