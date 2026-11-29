@@ -14,6 +14,8 @@ dependencies = [
 [project.optional-dependencies]
 # Dataset recording, training and evaluation. Heavy (PyTorch): on the GPU box use `uv sync --extra lerobot`.
 lerobot = ["lerobot[pi,dataset,training,peft]>=0.7"]
+# To run Unitree's navigation skill (unitree_robotskills) on the simulation.
+robotskills = ["mcp>=1.2,<2", "opencv-python-headless>=4.5", "pyzmq>=22", "psutil>=5.8", "PyYAML>=6", "pillow>=10"]
 dev = ["pytest>=8"]
 
 [build-system]

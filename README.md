@@ -19,6 +19,7 @@ Three layers and a validation suite; see [docs/architecture.md](docs/architectur
 | **Deployment simulation** (sim2sim): perturbed physics, noise, latency | `src/h2d_skill/deploy/` | no |
 | ROS 2 front end of the simulation: Nav2, SLAM, RViz | `ros/` | yes (Docker) |
 | **V&V**: scenarios, thresholds, reports | `src/h2d_skill/vv/` | no |
+| Unitree RobotSkills navigation agent on the simulation (MCP) | `integrations/unitree_robotskills/` | no |
 
 ## Robot and interface
 
@@ -258,7 +259,9 @@ Checked on 2026-11-29.
   for LLM agents (Apache-2.0) on G1-D, R1-D and R1-7a: an agent sees camera frames and calls
   bounded robot tools. No H2-D. Its navigation skill documents how to port it: a base driver
   (`send_command(vx, vy, vyaw)`, `get_pose()`), a camera stream and a lidar scan, all of
-  which this simulation can provide. Not integrated yet.
+  which this simulation provides: see
+  [integrations/unitree_robotskills](integrations/unitree_robotskills/README.md), where
+  Unitree's navigation server runs unchanged on the simulated H2-D.
 
 ## Assets and licence
 
