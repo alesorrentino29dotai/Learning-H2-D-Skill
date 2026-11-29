@@ -60,7 +60,9 @@ class H2DEnv(gym.Env):
         self._act = M.actuator_ids(m, C.JOINT_NAMES)
         self._held_act = M.actuator_ids(m, list(held))
         self._held_qpos = M.joint_qpos_addr(m, list(held))
-        self._held_target = np.array(list(held.values()))
+        self._held_names = list(held)
+        self._held_default = np.array(list(held.values()))
+        self._held_target = self._held_default.copy()
         self._base_qpos = M.joint_qpos_addr(m, C.BASE_JOINTS)
         self._base_dof = M.joint_dof_addr(m, C.BASE_JOINTS)
         self._base_act = M.actuator_ids(m, C.BASE_JOINTS)
@@ -188,8 +190,19 @@ class H2DEnv(gym.Env):
     def home_action(self) -> np.ndarray:
         return self._home.copy()
 
+    def set_held_joint(self, name: str, value: float) -> None:
+        """Moves the target of a held joint (lift column, waist pitch, head), within its range."""
+        index = self._held_names.index(name)
+        low, high = self.model.jnt_range[self.model.joint(name).id]
+        self._held_target[index] = float(np.clip(value, low, high))
+
+    def held_joint(self, name: str) -> float:
+        """Measured position of a held joint."""
+        return float(self.data.qpos[self._held_qpos[self._held_names.index(name)]])
+
     def _place_robot(self, x: float, y: float, yaw: float) -> None:
         d = self.data
+        self._held_target = self._held_default.copy()
         d.qpos[self._base_qpos] = (x, y, yaw)
         d.qpos[self._held_qpos] = self._held_target
         d.qpos[self._qpos] = self._home[C.JOINT_SLICE]
@@ -408,6 +421,85 @@ class H2DNavigateEnv(H2DEnv):
         )
 
 
+# ----------------------------------------------------------- fetch and deliver
+SHELF_STANDOFF = M.SHELF_HALF[0] + 0.05 + 0.30  # base centre to shelf centre: base front 5 cm from the shelf
+SHELF_CAN_DEPTH = 0.09  # can centre behind the front edge of the board
+
+
+class H2DFetchEnv(H2DNavigateEnv):
+    """Fetch the can from the low board of a shelf and stand it on the green target on the table.
+
+    Loco-manipulation with the lift: the board is out of reach unless the column is lowered,
+    and the can has to stay in the hand while the base drives across the room. There is no
+    scripted expert for this task yet.
+    """
+
+    task = "fetch the red can from the low shelf and put it on the green target on the table"
+
+    def __init__(self, *args, max_episode_steps: int = 5400, **kwargs):
+        super().__init__(*args, max_episode_steps=max_episode_steps, **kwargs)
+        self._shelf_mocap = self.model.body("shelf").mocapid[0]
+        self.shelf_rect = (0.0, 0.0, 0.0, 0.0)
+        self.shelf_yaw = 0.0
+        self.shelf_pose = np.zeros(3)  # where the base stands to reach into the shelf
+
+    def _sample_layout(self, rng):
+        layout = super()._sample_layout(rng)
+        if layout is None:
+            return None
+        start, goal = layout
+        # Shelf against a wall other than the table's.
+        walls = [w for w in (0.0, math.pi / 2, -math.pi / 2) if abs(wrap_angle(w - self.table_yaw)) > 0.1]
+        yaw = walls[rng.integers(len(walls))]
+        along = rng.uniform(-M.ROOM_HALF[1] + 1.0, M.ROOM_HALF[1] - 1.0)
+        depth = M.SHELF_HALF[0] + 0.02
+        if yaw == 0.0:
+            centre, half = np.array([ROOM_X[1] - depth, along]), M.SHELF_HALF
+        else:
+            y = ROOM_Y[1] - depth if yaw > 0 else ROOM_Y[0] + depth
+            centre, half = np.array([M.ROOM_CENTER[0] + along, y]), M.SHELF_HALF[::-1]
+        rect = (*centre, *half)
+        direction = np.array([math.cos(yaw), math.sin(yaw)])
+        stand = centre - SHELF_STANDOFF * direction
+        approach = stand - 0.6 * direction
+        margin = ROBOT_RADIUS + 0.1
+        if (_rect_gap(rect, self.table_rect) < 2 * ROBOT_RADIUS + 0.3
+                or _clearance(start[:2], [rect]) < margin + 0.3
+                or any(_rect_gap(rect, o) < 2 * ROBOT_RADIUS + 0.1 for o in self.obstacles)
+                or _clearance(stand, self.obstacles) < margin + 0.2
+                or _clearance(approach, self.obstacles) < margin + 0.2):
+            return None
+        self.shelf_rect, self.shelf_yaw = rect, yaw
+        self.shelf_pose = np.array([*stand, yaw])
+        return start, goal
+
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        obs, info = super().reset(seed=seed, options=options)
+        d, rng = self.data, self.np_random
+        cx, cy = self.shelf_rect[:2]
+        yaw = self.shelf_yaw
+        c, s = math.cos(yaw), math.sin(yaw)
+        d.mocap_pos[self._shelf_mocap] = (cx, cy, 0.0)
+        d.mocap_quat[self._shelf_mocap] = (math.cos(yaw / 2), 0, 0, math.sin(yaw / 2))
+        local = (-(M.SHELF_HALF[0] - SHELF_CAN_DEPTH), rng.uniform(-0.15, 0.15))
+        d.qpos[self._can_qpos : self._can_qpos + 3] = (
+            cx + c * local[0] - s * local[1], cy + s * local[0] + c * local[1],
+            M.FLOOR_Z + M.SHELF_BOARD_HEIGHTS[0] + M.CAN_HALF_HEIGHT,
+        )
+        d.qpos[self._can_qpos + 3 : self._can_qpos + 7] = (1, 0, 0, 0)
+        d.qvel[:] = 0.0
+        self._settle()
+        info.update(shelf_pose=self.shelf_pose.copy(), table_pose=self.goal.copy())
+        return self._obs(), info
+
+    def is_success(self) -> bool:
+        can = self.can_pos
+        on_target = np.linalg.norm(can[:2] - self.target_pos[:2]) < SUCCESS_RADIUS + 0.01
+        resting = abs(can[2] - (M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT)) < 0.01
+        upright = self.data.xmat[self._can_body].reshape(3, 3)[2, 2] > 0.95
+        return bool(on_target and resting and upright and not self._can_touches_hand())
+
+
 def _clearance(point, rects) -> float:
     """Distance from a point to the nearest axis-aligned rectangle (cx, cy, hx, hy)."""
     best = math.inf
@@ -424,7 +516,7 @@ def _rect_gap(a, b) -> float:
     return math.hypot(dx, dy)
 
 
-TASKS = {"pick_place": H2DPickPlaceEnv, "navigate": H2DNavigateEnv}
+TASKS = {"pick_place": H2DPickPlaceEnv, "navigate": H2DNavigateEnv, "fetch": H2DFetchEnv}
 
 
 def make_env(task: str, **kwargs) -> H2DEnv:

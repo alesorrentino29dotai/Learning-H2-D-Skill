@@ -709,6 +709,7 @@ lerobot = [
     { name = "lerobot", extra = ["dataset", "peft", "pi", "training"] },
 ]
 robotskills = [
+    { name = "av" },
     { name = "mcp" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
@@ -719,6 +720,7 @@ robotskills = [
 
 [package.metadata]
 requires-dist = [
+    { name = "av", marker = "extra == 'robotskills'", specifier = ">=12" },
     { name = "gymnasium", specifier = ">=1.0" },
     { name = "imageio", specifier = ">=2.34" },
     { name = "lerobot", extras = ["pi", "dataset", "training", "peft"], marker = "extra == 'lerobot'", specifier = ">=0.7" },

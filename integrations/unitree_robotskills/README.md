@@ -14,6 +14,32 @@ of "brain" next to a trained policy and Nav2.
 | `run_navi_mcp.py` | Installs that backend in Unitree's server and starts it (MCP on stdio) |
 | `check_tools.py` | Calls the tools once over MCP with no model: a wiring check |
 
+| `agent_tools.py` | Manipulation tools added to the same server for the `fetch` task: arms, hands, lift, head, `look` (image with pixel grid), `locate` (3D point at a pixel) |
+| `SKILL.md` | What the agent is told: frames, body, how to grasp, carry and place |
+| `check_manipulation.py` | Scripted grasp from the shelf through the tools, no model |
+| `run_claude.sh` | Runs the task with Claude Code (`claude -p`, MCP) and records it |
+| `tool_daemon.py`, `robot.py` | The same tools from a shell, for agents without an MCP client |
+
+## Manipulation: fetch from the shelf, deliver to the table
+
+`H2D_SIM_TASK=fetch` adds a shelf to the room and the manipulation tools to the server. The
+agent gets no object positions: it picks a pixel in a camera image and `locate` returns the
+3D point there, as a depth camera would. The local service does the inverse kinematics and
+enforces a workspace and speed limits.
+
+First run (2026-11-29, room 0): a Claude Opus agent, given `SKILL.md`, completed the task in
+87 tool calls and 4.5 minutes of simulated time; the recorded ground truth confirms the can
+upright, 8 mm from the centre of the target, hands off. One run is an anecdote, not a
+success rate. It drove the tools through `robot.py` rather than MCP, and what it reported
+as unclear went back into `SKILL.md`.
+
+```bash
+./integrations/unitree_robotskills/run_claude.sh          # needs `claude` logged in
+```
+
+Recordings go to `outputs/agent_runs/<run>/`: `video.mp4`, `truth.jsonl` (ground truth, one
+line per second, never shown to the agent), and the transcript or `calls.jsonl`.
+
 ## Setup
 
 ```bash
@@ -55,5 +81,9 @@ talks to a real robot.
   reports.
 - `get_odometry` returns the simulated pose relative to the start; on the G1-D it is an
   integral of the commands.
-- Not wired: the camera page and the observer plug-in of Unitree's own host, and the
-  manipulation skills (chess, sandwich, drawing), which are tied to their robots.
+- Not wired: the camera page and the observer plug-in of Unitree's own host, and Unitree's
+  manipulation skills (chess, sandwich, drawing), which are tied to their robots. The
+  manipulation tools here are this project's own, modelled on how `r1d_sandwich` splits the
+  work between agent and local service.
+- In the `fetch` task the lidar reflex lets the base come within 0.12 m of furniture instead
+  of Unitree's 0.45 m, or it could not reach into the shelf.

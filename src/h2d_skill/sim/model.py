@@ -270,6 +270,8 @@ ROOM_CENTER = (1.5, 0.0)
 ROOM_HALF = (3.0, 3.0)
 N_OBSTACLES = 4
 WALL_HEIGHT = 1.0
+SHELF_HALF = (0.175, 0.40)  # depth (toward the wall), width
+SHELF_BOARD_HEIGHTS = (0.60, 1.00, 1.40)  # top of each board above the floor, m
 
 
 def _add_common_scene(spec: mujoco.MjSpec) -> None:
@@ -341,6 +343,22 @@ def _add_room(spec: mujoco.MjSpec) -> None:
         ([cx, cy - hy - t, FLOOR_Z + h], [hx, t, h]),
     ):
         walls.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=pos, size=size, rgba=[0.85, 0.85, 0.8, 1.0])
+    # Open shelf unit, parked outside the room unless a task places it. Its lowest board is out
+    # of reach with the column up: fetching from it needs the lift.
+    shelf = spec.worldbody.add_body(name="shelf", pos=[cx, cy - 20.0, 0.0], mocap=True)
+    sx, sy = SHELF_HALF
+    wood = [0.62, 0.5, 0.38, 1.0]
+    for i, height in enumerate(SHELF_BOARD_HEIGHTS):
+        shelf.add_geom(
+            name=f"shelf_board_{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx, sy, 0.01],
+            pos=[0, 0, FLOOR_Z + height - 0.01], rgba=wood, friction=[1.0, 0.005, 0.0001],
+        )
+    panel_h = (SHELF_BOARD_HEIGHTS[-1] + 0.02) / 2
+    for side in (-1, 1):
+        shelf.add_geom(
+            type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx, 0.01, panel_h],
+            pos=[0, side * (sy + 0.01), FLOOR_Z + panel_h], rgba=wood,
+        )
     colors = ([0.3, 0.45, 0.7, 1], [0.6, 0.4, 0.25, 1], [0.35, 0.6, 0.4, 1], [0.6, 0.6, 0.3, 1])
     for i in range(N_OBSTACLES):
         body = spec.worldbody.add_body(name=f"obstacle_{i}", pos=[cx, cy + 10.0 + i, 0], mocap=True)
@@ -353,7 +371,7 @@ def _add_room(spec: mujoco.MjSpec) -> None:
 # Geom group of the static and movable scene (floor, walls, obstacles, table, can): what the
 # simulated lidar can see. Rendered by the cameras like group 0.
 SCENE_GROUP = 1
-_SCENE_BODIES = ("world", "walls", "table", "can", "target")
+_SCENE_BODIES = ("world", "walls", "table", "can", "target", "shelf")
 
 
 def _mark_scene_geoms(spec: mujoco.MjSpec) -> None:

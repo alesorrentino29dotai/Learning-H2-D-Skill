@@ -94,6 +94,8 @@ class ScriptedExpert:
 
 def make_expert(env: H2DEnv, rng: np.random.Generator | None = None, jitter: float = 0.0):
     """Scripted expert for the task of `env`; `jitter` adds variation between demonstrations."""
+    if type(env).__name__ == "H2DFetchEnv":
+        raise TypeError("the fetch task has no scripted expert yet: drive it with an agent or by teleoperation")
     if isinstance(env, H2DNavigateEnv):
         from h2d_skill.training.navigation import NavigationExpert
 

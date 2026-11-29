@@ -17,6 +17,18 @@ recordings of the real robot. Regenerate them with `MUJOCO_GL=egl uv run python 
 | ![Pick and place](docs/media/pick_place.gif) | ![Navigation](docs/media/navigation.gif) |
 | Simulation render: scripted pick-and-place episode, external view. | Simulation render: scripted navigation episode at 2x speed; top view with the A* path (blue) and the driven track (orange), next to the head camera. |
 
+![An agent fetches a can from the shelf and delivers it to the table](docs/media/opus_fetch.png)
+
+Simulation render: the `fetch` task driven by a Claude Opus agent through the tools of
+[integrations/unitree_robotskills](integrations/unitree_robotskills/README.md). It finds the
+shelf, lowers the lift, grasps the can, drives across the room and stands it on the target
+(one run, room 0; [video at 4x](docs/media/opus_fetch_4x.mp4)). Outside view next to the
+head camera.
+
+![Occupancy map](docs/media/slam_map.png)
+
+The map slam_toolbox built from the simulated chassis lidar while Nav2 drove the robot (room 4).
+
 ![Policy cameras at the grasp](docs/media/pick_place_cameras.png)
 
 Simulation render: the three policy cameras (`head`, `wrist_left`, `wrist_right`) as the can leaves the table.
@@ -61,6 +73,9 @@ by the Dex3-1 hands that Unitree publishes separately (7 DoF each).
   - `pick_place`: the can spawns on the left or right side of the table and the arm on that
     side moves it to the target. Success: the can stands on the target and the hand has
     let go.
+  - `fetch`: the can stands on the low board of a shelf, out of reach unless the lift column
+    is lowered, and has to end on the target on the table across the room. No scripted
+    expert yet; driven by an agent or by teleoperation.
   - `navigate`: a 6 × 6 m room with four box obstacles and the table against a wall, all
     placed at random. Success: the base stops within 10 cm and 10° of the pose in front of
     the table, the same pose `pick_place` starts from, so the two can be chained.
