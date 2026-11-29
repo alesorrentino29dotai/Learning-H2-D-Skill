@@ -42,7 +42,10 @@ def test_home_pose_is_held(env):
     obs, _ = env.reset(seed=1)
     for _ in range(30):
         obs, reward, terminated, _, _ = env.step(env.home_action())
-    assert np.abs(obs["agent_pos"] - env.home_action()).max() < 0.02
+    error = np.abs(obs["agent_pos"] - env.home_action())
+    assert error[:14].max() < 0.03  # arms (PD with Unitree gains and joint friction)
+    # Hands: joint friction loss (0.2 Nm) over kp (1.5) leaves a dead band of about 0.13 rad.
+    assert error[14:].max() < 0.15
     assert reward == 0.0 and not terminated
 
 

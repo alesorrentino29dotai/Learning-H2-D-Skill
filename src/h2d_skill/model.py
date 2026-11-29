@@ -1,7 +1,14 @@
 """Builds the MuJoCo model: the Unitree URDF plus what it lacks (actuators, cameras, scene).
 
-The gains, the camera poses and the hand mount are choices made for this prototype;
-they do not come from Unitree and do not claim to match the real robot.
+Taken from Unitree:
+- PD gains of arms and hands: unitreerobotics/xr_teleoperate (H2_ArmController and
+  Dex3_1_Controller), the software Unitree uses to teleoperate the real robot;
+- joint damping, armature and friction loss: the generic values that
+  unitreerobotics/unitree_mujoco uses for every joint of G1 and H2 (not measured);
+- gravity compensation: xr_teleoperate adds the gravity torque of the arms as feed-forward.
+
+Chosen for this prototype: the Dex3 mount on the H2-D wrist, the gains of the held joints,
+the camera poses and the scene. None of it has been checked against the real robot.
 """
 
 from __future__ import annotations
@@ -35,22 +42,28 @@ CAN_RADIUS = 0.022
 CAN_HALF_HEIGHT = 0.06
 TARGET_RADIUS = 0.05
 
-# (kp, kv, armature) per joint. Force limits come from the URDF effort limits.
+# (kp, kd) per joint, from xr_teleoperate's H2_ArmController: shoulder and elbow are its
+# "weak" motors (kp_low/kd_low), the three wrist joints its wrist motors.
 _ARM_GAINS = {
-    "shoulder_pitch_joint": (600.0, 40.0, 0.1),
-    "shoulder_roll_joint": (600.0, 40.0, 0.1),
-    "shoulder_yaw_joint": (400.0, 30.0, 0.1),
-    "elbow_joint": (400.0, 30.0, 0.1),
-    "wrist_roll_joint": (200.0, 12.0, 0.05),
-    "wrist_pitch_joint": (100.0, 5.0, 0.02),
-    "wrist_yaw_joint": (100.0, 5.0, 0.02),
+    "shoulder_pitch_joint": (140.0, 3.0),
+    "shoulder_roll_joint": (140.0, 3.0),
+    "shoulder_yaw_joint": (140.0, 3.0),
+    "elbow_joint": (140.0, 3.0),
+    "wrist_roll_joint": (50.0, 2.0),
+    "wrist_pitch_joint": (50.0, 2.0),
+    "wrist_yaw_joint": (50.0, 2.0),
 }
-_HAND_GAINS = (4.0, 0.15, 0.002)
+_HAND_GAINS = (1.5, 0.2)  # xr_teleoperate Dex3_1_Controller
+# Generic joint parameters of unitree_mujoco (all joints of G1 and H2).
+JOINT_DAMPING = 0.05
+JOINT_ARMATURE = 0.01
+JOINT_FRICTIONLOSS = 0.2
+# Joints held still in this task (not commanded by the policy): stiff, chosen here.
 _HELD_GAINS = {
-    "waist_heave_joint": (40000.0, 4000.0, 1.0),
-    "waist_pitch_joint": (5000.0, 500.0, 1.0),
-    "head_pitch_joint": (200.0, 15.0, 0.05),
-    "head_yaw_joint": (200.0, 15.0, 0.05),
+    "waist_heave_joint": (40000.0, 4000.0),
+    "waist_pitch_joint": (5000.0, 500.0),
+    "head_pitch_joint": (200.0, 15.0),
+    "head_yaw_joint": (200.0, 15.0),
 }
 
 
@@ -106,35 +119,40 @@ def _tilted_camera_axes(tilt_down_deg: float) -> list[float]:
     return [0.0, -1.0, 0.0, math.sin(a), 0.0, math.cos(a)]
 
 
+def _set_joint_dynamics(joint) -> None:
+    joint.damping = [JOINT_DAMPING, 0.0, 0.0]  # (MuJoCo 4: polynomial damping)
+    joint.armature = JOINT_ARMATURE
+    joint.frictionloss = JOINT_FRICTIONLOSS
+
+
 def _add_robot_extras(spec: mujoco.MjSpec) -> None:
     joints = {j.name: j for j in spec.joints}
 
-    # The URDFs give every link a visual and a collision geometry. On the body and the arms
-    # only the visual one is kept: collisions between convex hulls of adjacent links would
-    # fight the actuators. The hands keep theirs, but collide only with the scene.
-    for geom in list(spec.geoms):
-        is_collision = bool(geom.contype or geom.conaffinity)
-        if not is_collision:
-            geom.group = 0
-        elif "_hand_" in geom.parent.name:
+    # The URDFs give every link a visual and a collision geometry (a convex hull in MuJoCo).
+    # Collision geometries are kept but made to collide only with the scene (table, can):
+    # hulls of adjacent links overlap and would otherwise lock the arms.
+    for geom in spec.geoms:
+        if geom.contype or geom.conaffinity:
             geom.contype, geom.conaffinity = 0, 1
             geom.group = 3
-            geom.friction = [1.5, 0.02, 0.001]
-            geom.condim = 4
+            if "_hand_" in geom.parent.name:
+                geom.friction = [1.5, 0.02, 0.001]
+                geom.condim = 4
         else:
-            spec.delete(geom)
+            geom.group = 0
     for body in spec.bodies:
-        body.gravcomp = 1.0  # stands in for the gravity compensation of the real controller
+        # Stands in for the gravity feed-forward of the real arm controller; the hands get none.
+        body.gravcomp = 0.0 if "_hand_" in body.name else 1.0
 
     for side in C.SIDES:
-        for suffix, (kp, kv, armature) in _ARM_GAINS.items():
+        for suffix, (kp, kd) in _ARM_GAINS.items():
             joint = joints[f"{side}_{suffix}"]
-            joint.armature = armature
-            _position_actuator(spec, joint, kp, kv)
-        kp, kv, armature = _HAND_GAINS
+            _set_joint_dynamics(joint)
+            _position_actuator(spec, joint, kp, kd)
+        kp, kd = _HAND_GAINS
         for name in C.hand_joints(side):
-            joints[name].armature = armature
-            _position_actuator(spec, joints[name], kp, kv)
+            _set_joint_dynamics(joints[name])
+            _position_actuator(spec, joints[name], kp, kd)
 
         palm = spec.body(f"{side}_hand_palm_link")
         palm.add_site(name=f"{side}_grasp", pos=list(GRASP_SITE[side]), size=[0.005, 0, 0], rgba=[0, 0, 0, 0])
@@ -143,11 +161,11 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
             xyaxes=_tilted_camera_axes(35.0), fovy=80.0,
         )
 
-    for name, (kp, kv, armature) in _HELD_GAINS.items():
-        joints[name].armature = armature
-        _position_actuator(spec, joints[name], kp, kv)
+    for name, (kp, kd) in _HELD_GAINS.items():
+        _set_joint_dynamics(joints[name])
+        _position_actuator(spec, joints[name], kp, kd)
     for name in ("left_wheel_roll_joint", "right_wheel_roll_joint"):
-        joints[name].damping = [5.0, 0.0, 0.0]  # (MuJoCo 4: polynomial damping) wheels are not driven here
+        joints[name].damping = [5.0, 0.0, 0.0]  # wheels are not driven in this fixed-base task
 
     spec.body("head_yaw_link").add_camera(
         name="head", pos=[0.105, 0.0, 0.03], xyaxes=_tilted_camera_axes(25.0), fovy=75.0,
@@ -207,7 +225,25 @@ def _add_scene(spec: mujoco.MjSpec) -> None:
     )
 
 
-def build_spec() -> mujoco.MjSpec:
+# Geom group of the teleoperation targets: drawn in the viewer, not by the policy cameras.
+TELEOP_GROUP = 4
+
+
+def _add_teleop_targets(spec: mujoco.MjSpec) -> None:
+    """One mocap body per hand: the viewer drags it, inverse kinematics makes the hand follow."""
+    colors = {"left": [0.2, 0.5, 1.0, 0.45], "right": [1.0, 0.55, 0.1, 0.45]}
+    for side in C.SIDES:
+        target = spec.worldbody.add_body(name=f"{side}_target", mocap=True)
+        common = dict(contype=0, conaffinity=0, group=TELEOP_GROUP, rgba=colors[side])
+        target.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.02, 0, 0], **common)
+        # A stick along the palm x axis shows the target orientation.
+        target.add_geom(
+            type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[0.005, 0.04, 0], pos=[0.05, 0, 0],
+            quat=[0.7071068, 0, 0.7071068, 0], **common,
+        )
+
+
+def build_spec(teleop_targets: bool = False) -> mujoco.MjSpec:
     spec = _robot_spec()
     spec.option.timestep = TIMESTEP
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
@@ -217,13 +253,15 @@ def build_spec() -> mujoco.MjSpec:
     spec.visual.global_.offheight = 960
     _add_robot_extras(spec)
     _add_scene(spec)
+    if teleop_targets:
+        _add_teleop_targets(spec)
     return spec
 
 
-def build_model() -> mujoco.MjModel:
+def build_model(teleop_targets: bool = False) -> mujoco.MjModel:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return build_spec().compile()
+        return build_spec(teleop_targets).compile()
 
 
 def joint_qpos_addr(model: mujoco.MjModel, names) -> np.ndarray:

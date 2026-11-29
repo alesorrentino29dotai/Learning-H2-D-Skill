@@ -30,8 +30,9 @@ class H2DPickPlaceEnv(gym.Env):
         sides: tuple[str, ...] = C.SIDES,
         max_episode_steps: int = 400,
         render_mode: str = "rgb_array",
+        teleop_targets: bool = False,
     ):
-        self.model = M.build_model()
+        self.model = M.build_model(teleop_targets)
         self.data = mujoco.MjData(self.model)
         self.image_size = image_size
         self.sides = tuple(sides)
@@ -90,6 +91,17 @@ class H2DPickPlaceEnv(gym.Env):
     @property
     def target_pos(self) -> np.ndarray:
         return self.data.mocap_pos[self._target_mocap].copy()
+
+    def can_contact_force(self) -> float:
+        """Total normal force (N) that the robot exerts on the can."""
+        force, total = np.zeros(6), 0.0
+        for i, con in enumerate(self.data.contact[: self.data.ncon]):
+            if self._can_geom in (con.geom1, con.geom2):
+                other = con.geom2 if con.geom1 == self._can_geom else con.geom1
+                if self.model.geom_bodyid[other] != 0 and self.model.body(self.model.geom_bodyid[other]).name != "can":
+                    mujoco.mj_contactForce(self.model, self.data, i, force)
+                    total += force[0]
+        return total
 
     def _can_touches_hand(self) -> bool:
         for con in self.data.contact[: self.data.ncon]:
@@ -152,11 +164,15 @@ class H2DPickPlaceEnv(gym.Env):
         self._steps = 0
         return self._obs(), {"is_success": False, "side": self.side}
 
-    def step(self, action):
+    def simulate(self, action) -> bool:
+        """Applies one action for one control period, without rendering; returns success."""
         self._apply_action(np.asarray(action, dtype=np.float64))
         mujoco.mj_step(self.model, self.data, N_SUBSTEPS)
         self._steps += 1
-        success = self.is_success()
+        return self.is_success()
+
+    def step(self, action):
+        success = self.simulate(action)
         truncated = self._steps >= self.max_episode_steps
         return self._obs(), float(success), success, truncated, {"is_success": success}
 
