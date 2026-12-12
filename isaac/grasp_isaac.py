@@ -37,6 +37,7 @@ from pxr import PhysicsSchemaTools, PhysxSchema, UsdGeom, UsdPhysics  # noqa: E4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "h2d_skill" / "sim"))
 from grasp_control import GraspController, Observation, finger_of  # noqa: E402
+import labware as L  # noqa: E402
 
 usd, urdf, scene_path, out = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
 offset = np.array([float(v) for v in sys.argv[5:7]]) if len(sys.argv) > 6 else np.zeros(2)
@@ -178,7 +179,9 @@ result = {"simulator": "isaac", "object": scene["kind"], "offset_m": offset.roun
 if place:
     result["hole_error_mm"] = round(1000 * float(np.linalg.norm(final[:2] - np.array(place["hole"]))), 2)
     result["bottom_above_base_mm"] = round(1000 * float(final[2] - scene["base_z"]), 2)
-    result["in_hole"] = result["hole_error_mm"] < 1.0 and result["bottom_above_base_mm"] < 5.0
+    qw, qx, qy, qz = final[3:7]
+    axis = [2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)]
+    result.update(L.seated(final[:3], axis, place["hole"], scene["base_z"], place["tube_diameter"]))
     result["inserts"] = getattr(controller, "inserts", 0)
 np.savez_compressed(out / "frames.npz", frames=np.stack(frames) if frames else np.zeros((0, 480, 640, 3), np.uint8))
 (out / "log.json").write_text(json.dumps({"result": result, "log": controller.log}))

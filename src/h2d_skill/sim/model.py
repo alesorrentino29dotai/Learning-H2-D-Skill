@@ -467,6 +467,9 @@ def build_spec(scene: str = "tabletop", teleop_targets: bool = False, hands: str
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
     spec.option.impratio = 10.0
+    # soft contacts creep: an object held between two fingertips slid along them, the grip
+    # falling from 5 N to 1 N in a few seconds while carried; the no-slip pass removes it
+    spec.option.noslip_iterations = 5
     spec.visual.global_.offwidth = 1280
     spec.visual.global_.offheight = 960
     _add_robot_extras(spec, hands)
@@ -497,6 +500,19 @@ def actuator_ids(model: mujoco.MjModel, names) -> np.ndarray:
     return np.array([model.actuator(n).id for n in names])
 
 
+def _pinch_rotation() -> np.ndarray:
+    """Hand base orientation of the pinch from above: palm down, fingers toward +x, turned by
+    dex5.PINCH_ROLL about the pinch axis."""
+    from h2d_skill.sim import dex5
+
+    flat = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    a = flat @ np.array(dex5.PINCH_AXIS)
+    a /= np.linalg.norm(a)
+    k = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    t = math.radians(dex5.PINCH_ROLL)
+    return (np.eye(3) + math.sin(t) * k + (1 - math.cos(t)) * k @ k) @ flat
+
+
 def lowcmd_config(side: str = "right", grasp: str = "tube") -> dict:
     """What grasp_control.GraspController needs to know about the robot, as plain data (it
     also runs in Isaac Sim, which reads it from a JSON file): motors, gains, hand postures,
@@ -516,7 +532,7 @@ def lowcmd_config(side: str = "right", grasp: str = "tube") -> dict:
             "open": dex5.pinch_hand(side, dex5.PINCH_OPEN), "closed": dex5.pinch_hand(side, 1.0),
             "site_link": lay.base, "site_point": list(dex5.PINCH_POINT),
             # palm down, fingers toward +x (the rack's columns)
-            "hand_rot": [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            "hand_rot": _pinch_rotation().tolist(),
             "grip": [1, 2],  # thumb and index must both touch
             "pinch_axis": list(dex5.PINCH_AXIS),
             "grip_torque": 0.8,  # [Nm] two fingertips hold the tube: near the motors' 0.93 Nm

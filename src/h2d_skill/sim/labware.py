@@ -140,6 +140,25 @@ def rack(spec: RackSpec = RACK_D13, name: str = "rack") -> LabObject:
     return obj
 
 
+def seated(bottom, axis, hole_xy, base_z: float, diameter: float, spec: RackSpec = RACK_D13,
+           tol: float = 0.0003) -> dict:
+    """Whether a tube stands in a rack hole: its bottom on the base, its axis inside the square
+    hole at the middle and at the top plate. The play (0.5 mm a side for 13 mm tubes in 14 mm
+    holes, at two plates 2 cm apart) lets a seated tube lean about 1 degree and its bottom sit
+    up to about 1.5 mm from the hole's centre: the bottom's distance alone does not tell.
+    `tol`: contact penetration of the simulators."""
+    bottom, axis, hole_xy = np.asarray(bottom, float), np.asarray(axis, float), np.asarray(hole_xy, float)
+    play = (spec.hole - diameter) / 2 + tol
+    rack_z = base_z - spec.plate
+    offsets = []
+    for z in (rack_z + spec.middle_height, rack_z + spec.size[2] - spec.plate / 2):
+        p = bottom + axis * (z - bottom[2]) / axis[2]
+        offsets.append(float(np.max(np.abs(p[:2] - hole_xy))))
+    above = float(bottom[2] - base_z)
+    return {"in_hole": bool(above < 0.005 and max(offsets) <= play), "axis_offset_mm": round(1000 * max(offsets), 2),
+            "tilt_deg": round(float(np.degrees(np.arccos(min(1.0, abs(axis[2]))))), 2)}
+
+
 LIQUID_GAP = 0.0002  # m, between the liquid and the inner wall, so that the two surfaces never coincide
 
 

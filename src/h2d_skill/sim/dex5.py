@@ -286,16 +286,22 @@ def closed_hand(side: str, grasp: str = "power") -> dict[str, float]:
 # Precision pinch of a tube's cap between the thumb and index tips, the hand over the tube
 # with its palm down; middle, ring and little fingers stay straight, flat above the tubes
 # around it. Found by a sweep of thumb / index postures and hand headings against a D13 rack
-# full of 13x100 tubes (isaac/README.md): with the fingers along the rack's columns it needs 8
-# holes free around the tube (PINCH_FREE), with 2 mm of clearance. Right hand only.
+# full of 13x100 tubes (isaac/README.md). Palm flat, palm and thumb are at the caps' height
+# up to 8 columns behind the fingers; turned by PINCH_ROLL about the pinch axis (the held tube
+# hangs from that axis and does not notice) they rise above them: 11 holes must be free
+# around the tube for 2 mm of clearance at rest, whatever the other tubes are, 13 for the
+# thumb not to graze tall ones while the hand comes down and closes (PINCH_FREE). Right hand
+# only.
 PINCH = {"thumb": (0.68, 0.3, 0.8, 0.6), "index": (0.8, 0.9)}  # closed: the tips meet
 PINCH_FROM = {"thumb": (0.68, 0.3, 0.0, 0.0), "index": (0.2, 0.0)}  # closure 0 of the path
 PINCH_OPEN = 0.56  # closure of the open hand: 22 mm between the tips
 PINCH_DIGITS = 2  # thumb against the index (2) or the index and middle (3)
 PINCH_POINT = (0.0234, 0.1123, 0.0468)  # between the tips when 15.5 mm apart (Hemogard cap), base frame
 PINCH_AXIS = (-0.84, 0.54, -0.01)  # from the thumb's tip to the index's, base frame
+PINCH_ROLL = -35.0  # deg, about the pinch axis from palm flat; IK reaches every hole of the rack at -30..-40
 # Holes that must be free, as (column, row) from the tube's, fingers toward +column.
-PINCH_FREE = ((-2, 0), (-2, 1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0))
+PINCH_FREE = ((-3, 1), (-2, 0), (-2, 1), (-1, -1), (-1, 0), (-1, 1), (-1, 2), (0, -1), (0, 1), (1, -1), (1, 0),
+              (2, -1), (2, 0))
 
 
 def pinch_hand(side: str, closure: float) -> dict[str, float]:

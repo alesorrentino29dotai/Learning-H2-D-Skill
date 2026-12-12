@@ -172,39 +172,57 @@ of tubes and put into hole (2, 2); neither the hand nor the tube may touch any o
 (every such contact is recorded, `touched_others`).
 
 **The grasp: a pinch from above.** Thumb and index tips take the cap, the palm down, the
-other three fingers straight and flat above the caps (`dex5.PINCH`, `dex5.pinch_hand`,
-`model.lowcmd_config(grasp="pinch")`). Found by a sweep of thumb / index postures and hand
-headings against a rack full of 13x100 tubes:
-- in a full rack no posture and no heading fits: holes are 18 mm apart, caps 15.5 mm wide,
-  so 2.5 mm between caps, and a Dex5 finger is about 16 mm wide;
-- with the fingers along the rack's columns (the only heading the right arm reaches palm
-  down) 8 holes must be free around the tube, 2 mm of clearance (`dex5.PINCH_FREE`); the
-  scene leaves them free around the tube and around the target hole, every other hole holds
-  a tube.
+other three fingers straight above the caps (`dex5.PINCH`, `dex5.pinch_hand`,
+`model.lowcmd_config(grasp="pinch")`), the hand turned by 35 degrees about the pinch axis
+(`dex5.PINCH_ROLL`). Found by sweeps of thumb / index postures, hand headings and turns
+against a rack full of 13x100 tubes:
+- in a full rack no posture fits: holes are 18 mm apart, caps 15.5 mm wide, so 2.5 mm
+  between caps, and a Dex5 finger is about 16 mm wide;
+- palm flat, palm and thumb are at the caps' height up to 8 columns behind the fingers: 26
+  holes would have to be free among tall tubes (it first seemed 8, because the tubes behind
+  were 13x75, 25 mm lower). A tube held between two tips hangs from the pinch axis, so the
+  hand can turn about it without moving the tube: at -35 degrees palm and thumb rise above
+  the caps and 13 holes must be free, tall tubes or not (`dex5.PINCH_FREE`: 11 for 2 mm at
+  rest, 2 more for the thumb coming down). The scene leaves them free around the tube and
+  the target hole, every other hole holds a tube;
+- the right arm holds that turned hand within 0.5 mm over every hole at the caps' height,
+  rack at x = 0.42 m (at 0.45 the last two columns came 2..3 mm off and the thumb grazed);
+  13 cm above it is out of reach (wrist yaw limit: 2..3 cm, 9 degrees off), harmless there.
+  Turning the hand flat while lifting was tried: the tube turns with it (friction at the
+  tips) and swings into the others.
 
 Controller steps for it (`hand_rot`, `grip`, `pinch_axis` in the config):
-- the hand turns palm down on its way and comes down vertically over the cap; it closes
-  when both tips touch; while closing it follows the cap, so the tube stays upright in its
-  hole; thumb and index press 0.8 Nm (the motors give 0.93), with the hand's kp 8 instead of
-  1.5 (dex5.PD_GAINS, ASSUMED): softer, the tube slides along the pinch as the hand moves;
+- the hand turns on its way and comes down vertically from 5 cm over the cap; it closes when
+  both tips touch, following the cap so that the tube stays upright in its hole; thumb and
+  index press 0.8 Nm (the motors give 0.93), with the hand's kp 8 instead of 1.5
+  (dex5.PD_GAINS, ASSUMED);
 - out slowly, up 13 cm (the tube's bottom above the other caps), over the target hole;
 - held by two tips the tube swings about the pinch axis like a pendulum: it is straightened
   by turning the hand only about the other axes; once its bottom is in the top plate's hole
   the hand brings the cap over the hole's centre, which turns it upright about its bottom;
   held down through both plates, released 7 mm above the base;
 - the grip is force-controlled (a tip under 1.5 N closes further); if both tips lose the
-  tube the hand stops and goes up (it no longer chases a pose it does not hold).
+  tube the hand stops and goes up.
 
-| Run (2026-12-12), MuJoCo, 6 pick -> place pairs / fills | Result |
+MuJoCo's soft contacts let the cap creep along the tips (grip from 5 N to 1 N in a few
+seconds while carried, the tube slipped out in 3 runs of 6): `noslip_iterations = 5` in
+`model.build_spec` removes it, the grip stays at 4.7 N. Not a property of real fingertips;
+Isaac Sim (PhysX) is to be checked.
+
+"In the hole" (`labware.seated`): bottom on the base and the tube's axis inside the square
+hole at both plates. With 0.5 mm play a side at two plates 2 cm apart a seated tube leans
+up to about 2 degrees and its bottom sits up to 1.5 mm from the centre; the earlier test
+(bottom within 1 mm) failed tubes that were in.
+
+| Run (2026-12-12), MuJoCo, 24 random pick -> place pairs over the whole rack, random fill | Result |
 |---|---|
-| (2,6)->(2,2) seed 11, (2,7)->(2,3), (1,6)->(1,2) | in the hole, upright, 0.4-0.9 mm from the centre, nothing else touched, about 19 s |
-| (2,6)->(2,2) seed 7 | in the hole, nothing touched, but it slipped out of the fingers with its bottom already in the hole |
-| (3,6)->(3,2) | in the hole, nothing touched, but it slipped out of the fingers above the hole (luck) |
-| (2,5)->(2,8) | in the hole, the thumb grazed 3 tubes two rows away while inserting |
+| In the hole, no other tube touched by the hand or the tube | 23 / 24 |
+| Time | 20-25 s (21 s on average) |
+| Axis in the hole / lean | 0.5 mm (the play) / 0.0-1.7 degrees |
+| Failed | (2,2) -> (4,9): the corner hole, wrist at its limit, 4 inserts, nothing touched |
 
-Video: `docs/media/rack_pinch_mujoco.mp4`. Open: the pinch slowly loses its grip (the cap
-creeps along the tips: 5 N down to 1 N in a few seconds); Isaac Sim does not run this scene
-yet (`grasp_isaac.py` does not pass the approach from above and the 13 cm lift).
+Video: `docs/media/rack_pinch_mujoco.mp4` (tube (2,8) to hole (1,2)). Isaac Sim does not
+run this scene yet (`grasp_isaac.py` does not pass the approach from above and the lift).
 
 ## pi0.5 zero-shot on the same task
 
@@ -229,6 +247,8 @@ tunnel):
 
 JAX 0.5.3 runs on the RTX 5090 (driver 580); the model takes about 20 GB, about 130 ms per
 query (through the tunnel).
+
+Measured on the scene before the turned pinch (rack at x = 0.45, 8 free holes):
 
 | Run (2026-12-12), 5 episodes of 40 s, prompt "pick up the tube with the yellow cap and put it in the empty hole on the left" | Result |
 |---|---|

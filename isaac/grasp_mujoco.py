@@ -42,14 +42,16 @@ from h2d_skill.sim.lowcmd_mujoco import MujocoRobot
 URDF = Path(__file__).parent / "build" / "h2d_dex5" / "h2d_dex5.urdf"
 MAX_TIME = 20.0  # s
 RACK = {
-    # Rack closer to the robot than in record_reference.py: the right arm reaches the pinch,
-    # palm down with the fingers toward +x, from about x = 0.40 to 0.50 m.
-    "position": (0.45, -0.05), "pick": (2, 6), "place": (2, 2), "tube": "sst_13x100",
+    # Rack closer to the robot than in record_reference.py: the right arm holds the turned
+    # pinch (dex5.PINCH_ROLL) over every hole within 0.5 mm at the caps' height; at 0.45 m the
+    # last two columns, at the edge of its reach, came 2..3 mm off and the thumb grazed tubes.
+    "position": (0.42, -0.05), "pick": (2, 6), "place": (2, 2), "tube": "sst_13x100",
     # Pinch point from the tube's bottom: the middle of the cap (13x100: 96..111 mm).
     "grasp_offset": (0.0, 0.0, 0.1035), "grasp": "pinch",
-    "approach": (0.0, 0.0, 0.08),  # from above
+    # from above, 5 cm: higher the turned hand is out of the arm's reach and comes down off its path
+    "approach": (0.0, 0.0, 0.05),
     "lift": 0.13,  # tube's bottom above the other tubes' caps (114 mm) before it is carried
-    "camera": {"lookat": [0.44, -0.06, 0.98], "distance": 0.55, "azimuth": 150.0, "elevation": -30.0, "fovy": 45.0},
+    "camera": {"lookat": [0.41, -0.06, 0.98], "distance": 0.55, "azimuth": 150.0, "elevation": -30.0, "fovy": 45.0},
 }
 MAX_TIME_RACK = 40.0  # s
 
@@ -88,7 +90,7 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
     place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
              # held from above the tube swings in the pinch and lets the holes guide it: it is
              # held down through both plates, to 7 mm above the base
-             "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007)}
+             "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007), "tube_diameter": spec.outer_diameter}
     return m, "tube_target", placed, place, [f"tube_{r}_{c}" for r, c in layout]
 
 
@@ -141,7 +143,8 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
         bottom = d.qpos[obj_q:obj_q + 3]
         result["hole_error_mm"] = round(1000 * float(np.linalg.norm(bottom[:2] - place["hole"])), 2)
         result["bottom_above_base_mm"] = round(1000 * float(bottom[2] - M.TABLE_TOP_Z - L.RACK_D13.plate), 2)
-        result["in_hole"] = result["hole_error_mm"] < 1.0 and result["bottom_above_base_mm"] < 5.0
+        axis = d.xmat[m.body(body).id].reshape(3, 3)[:, 2]
+        result.update(L.seated(bottom, axis, place["hole"], M.TABLE_TOP_Z + L.RACK_D13.plate, place["tube_diameter"]))
         result["inserts"] = getattr(controller, "inserts", 0)
         result["touched_others"] = {k: round(v, 2) for k, v in robot.collisions.items()}
         result["first_touch_s"] = min(robot.collision_t.values(), default=None)
