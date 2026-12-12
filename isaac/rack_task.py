@@ -1,0 +1,184 @@
+"""The rack task as a policy sees it, shared by the demonstration recorder
+(record_pinch_demos.py) and the policy client (pi05_mujoco.py), so that both build the same
+scene, see the same images and speak the same actions.
+
+An episode is a `spec` (a dict): the tube to take and the hole to put it in, the liquid
+volumes' seed, where the rack stands, the contact parameters and a small offset of the scene
+camera. `sample_spec` draws one; the physical parameters are drawn within the ranges where
+the scripted pinch was found to hold (isaac/README.md, sensitivity).
+
+The policy's view, in DROID's terms (openpi's `pi05_droid`):
+- `exterior_image_1_left`: the scene camera, `wrist_image_left`: a camera following the
+  right hand, both 320 x 180 (DROID's resolution; openpi pads them to 224 x 224);
+- `joint_position`: the 7 joints of the H2-D's right arm, `gripper_position`: the closure of
+  the thumb-index pinch, 0 open .. 1 closed;
+- actions: 7 joint velocities (rad/s) + gripper position, at 15 Hz. A velocity moves the
+  arm's position target by velocity / 15 per frame; the gripper position sets the pinch
+  posture (open .. closed). Motors as grasp_control: same gains, gravity compensated.
+"""
+
+from __future__ import annotations
+
+import grasp_mujoco as G
+import mujoco
+import numpy as np
+
+from h2d_skill.sim import constants as C
+from h2d_skill.sim import dex5
+from h2d_skill.sim import labware as L
+from h2d_skill.sim import model as M
+from h2d_skill.sim.grasp_control import MotorCmd
+from h2d_skill.sim.kinematics import UrdfModel
+from h2d_skill.sim.lowcmd_mujoco import MujocoRobot
+
+POLICY_HZ = 15
+TICKS = round(C.FPS / POLICY_HZ)  # control periods (30 Hz) per policy frame
+WIDTH, HEIGHT = 320, 180
+MAX_TIME = 40.0  # s
+# Ranges of the physical parameters (sensitivity runs: the pinch held over all of them)
+TORSION = (0.001, 0.02)  # m, MuJoCo torsional friction of fingertip / cap
+FRICTION = (0.5, 1.5)  # fingertip / cap
+HAND_KP = (4.0, 12.0)
+RACK_JITTER = 0.01  # m, rack position
+CAMERA_JITTER = {"lookat": 0.01, "azimuth": 3.0, "elevation": 2.0, "distance": 0.02}
+
+
+def valid_pair(pick, hole) -> bool:
+    """The two free patches do not overlap and the tube moves at least 3 columns."""
+    free = {(hole[0] + dr, hole[1] + dc) for dc, dr in ((0, 0), *dex5.PINCH_FREE)}
+    return abs(pick[1] - hole[1]) >= 3 and tuple(pick) not in free
+
+
+def sample_spec(rng: np.random.Generator) -> dict:
+    while True:
+        pick = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
+        hole = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
+        if valid_pair(pick, hole):
+            break
+    x, y = G.RACK["position"]
+    return {
+        "pick": pick, "hole": hole, "seed": int(rng.integers(0, 1_000_000)),
+        "rack_xy": [round(x + rng.uniform(-RACK_JITTER, RACK_JITTER), 4), round(y + rng.uniform(-RACK_JITTER, RACK_JITTER), 4)],
+        "torsion": round(float(np.exp(rng.uniform(*np.log(TORSION)))), 4),
+        "friction": round(float(rng.uniform(*FRICTION)), 3),
+        "hand_kp": round(float(rng.uniform(*HAND_KP)), 2),
+        "camera": {k: round(float(rng.uniform(-v, v)), 4) for k, v in CAMERA_JITTER.items()},
+    }
+
+
+def prompt(spec: dict) -> str:
+    (r0, c0), (r1, c1) = spec["pick"], spec["hole"]
+    return (f"take the tube in row {r0 + 1}, column {c0 + 1} of the rack and put it "
+            f"into the empty hole in row {r1 + 1}, column {c1 + 1}")
+
+
+class Scene:
+    """MuJoCo scene of one episode, its robot interface and the two policy cameras."""
+
+    def __init__(self, spec: dict):
+        self.spec = spec
+        position = G.RACK["position"]
+        G.RACK["position"] = tuple(spec["rack_xy"])
+        try:
+            m, body, _, place, others = G.build_rack(tuple(spec["pick"]), tuple(spec["hole"]), spec["seed"])
+        finally:
+            G.RACK["position"] = position
+        for g in range(m.ngeom):  # fingertip / cap contact: MuJoCo takes the larger of the pair, both are set
+            if ("_hand_" in m.body(m.geom_bodyid[g]).name and m.geom_conaffinity[g]) or m.geom(g).name == "tube_target_cap":
+                m.geom_friction[g] = (spec["friction"], spec["torsion"], 1e-4)
+        self.m, self.d, self.body, self.place = m, mujoco.MjData(m), body, place
+        can = m.joint("can_free").qposadr[0]
+        self.d.qpos[can:can + 3] = (3.0, 3.0, 0.5)  # the tabletop scene's can: out of the way
+        mujoco.mj_forward(m, self.d)
+        self.config = M.lowcmd_config("right", "pinch")
+        self.config["hand_gains"] = [spec["hand_kp"], 0.3]
+        self.robot = MujocoRobot(m, self.d, self.config, body, tuple(others))
+        self.kin = UrdfModel(str(G.URDF))
+        self.substeps = round(1.0 / (C.FPS * M.TIMESTEP))
+        self.obj_q = m.joint(f"{body}_free").qposadr[0]
+        self.start_z = float(self.d.qpos[self.obj_q + 2])
+        self.top_z = self.start_z
+
+        cam, jitter = G.RACK["camera"], spec["camera"]
+        m.vis.global_.fovy = cam["fovy"]
+        self.renderer = mujoco.Renderer(m, HEIGHT, WIDTH)
+        self.scene_cam, self.hand_cam = mujoco.MjvCamera(), mujoco.MjvCamera()
+        self.scene_cam.lookat[:] = np.array(cam["lookat"]) + jitter["lookat"]
+        self.scene_cam.distance = cam["distance"] + jitter["distance"]
+        self.scene_cam.azimuth = cam["azimuth"] + jitter["azimuth"]
+        self.scene_cam.elevation = cam["elevation"] + jitter["elevation"]
+
+    def views(self, q: dict) -> tuple[np.ndarray, np.ndarray]:
+        """Scene and wrist images, 180 x 320."""
+        self.renderer.update_scene(self.d, camera=self.scene_cam)
+        scene = self.renderer.render().copy()
+        wrist_camera(self.hand_cam, self.kin.fk(q)[self.config["site_link"]], np.array(self.config["site_point"]))
+        self.renderer.update_scene(self.d, camera=self.hand_cam)
+        return scene, self.renderer.render().copy()
+
+    def state(self, q: dict, closure: float) -> tuple[np.ndarray, np.ndarray]:
+        return np.array([q[n] for n in self.config["arm"]], np.float32), np.array([closure], np.float32)
+
+    def step(self, cmd: dict) -> None:
+        self.robot.apply(cmd)
+        self.robot.step(self.substeps)
+        self.top_z = max(self.top_z, float(self.d.qpos[self.obj_q + 2]))
+
+    def result(self) -> dict:
+        d, m = self.d, self.m
+        bottom = d.qpos[self.obj_q:self.obj_q + 3]
+        axis = d.xmat[m.body(self.body).id].reshape(3, 3)[:, 2]
+        seated = L.seated(bottom, axis, self.place["hole"], self.place["base_z"], self.place["tube_diameter"])
+        return {"time_s": round(float(d.time), 2), "max_lift_m": round(self.top_z - self.start_z, 3),
+                "picked": self.top_z - self.start_z > 0.02,
+                "hole_error_mm": round(1000 * float(np.linalg.norm(bottom[:2] - self.place["hole"])), 2),
+                **seated, "touched_others": {k: round(v, 2) for k, v in self.robot.collisions.items()}}
+
+    def close(self) -> None:
+        self.renderer.close()
+
+
+class DroidMotors:
+    """Joint velocity + gripper position actions to motor commands, as described above."""
+
+    def __init__(self, scene: Scene, q: dict):
+        cfg, kin = scene.config, scene.kin
+        self.cfg, self.kin = cfg, kin
+        self.arm, self.other, self.hand = cfg["arm"], cfg["other_arm"], cfg["hand_driven"]
+        self.lo = np.array([kin.joints[n].limit[0] for n in self.arm])
+        self.hi = np.array([kin.joints[n].limit[1] for n in self.arm])
+        self.target = np.array([q[n] for n in self.arm])
+        self.q_hold = {n: q[n] for n in self.other}
+        self.closure = 0.0
+
+    def act(self, action: np.ndarray) -> None:
+        self.target = np.clip(self.target + np.asarray(action[:7]) / POLICY_HZ, self.lo, self.hi)
+        self.closure = float(np.clip(action[7], 0.0, 1.0))
+
+    def commands(self, q: dict) -> dict[str, MotorCmd]:
+        cfg = self.cfg
+        gravity = self.kin.gravity(q, self.arm + self.other + self.hand)
+        cmd = {}
+        for n, v in zip(self.arm, self.target):
+            kp, kd = cfg["arm_gains"][n]
+            cmd[n] = MotorCmd(float(v), kp=kp, kd=kd, tau=gravity[n])
+        for n in self.other:
+            kp, kd = cfg["arm_gains"][n]
+            cmd[n] = MotorCmd(self.q_hold[n], kp=kp, kd=kd, tau=gravity[n])
+        kp, kd = cfg["hand_gains"]
+        for n in self.hand:
+            cmd[n] = MotorCmd(cfg["open"][n] + self.closure * (cfg["closed"][n] - cfg["open"][n]), kp=kp, kd=kd, tau=gravity[n])
+        return cmd
+
+
+def wrist_camera(view: mujoco.MjvCamera, pose: np.ndarray, point: np.ndarray) -> None:
+    """Free camera on the palm's side of the hand, toward the wrist, looking at the pinch point
+    between the fingertips (a camera on the wrist, as DROID's)."""
+    rot = pose[:3, :3]
+    target = rot @ point + pose[:3, 3]
+    eye = target + rot @ np.array([0.0, -0.07, 0.07])  # out of the palm (+z) and back toward the wrist (-y)
+    forward = (target - eye) / np.linalg.norm(target - eye)
+    view.lookat[:] = target
+    view.distance = float(np.linalg.norm(target - eye))
+    view.azimuth = float(np.degrees(np.arctan2(forward[1], forward[0])))
+    view.elevation = float(np.degrees(np.arcsin(forward[2])))

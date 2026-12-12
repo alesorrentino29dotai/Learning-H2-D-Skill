@@ -268,18 +268,39 @@ What it tells:
 
 MuJoCo at 0.84 m, 12 random pairs: 11 clean; (4,8) -> (1,5) failed after 4 inserts.
 
-## pi0.5 zero-shot on the same task
+## pi0.5 on the same task: zero-shot, then LoRA on scripted demonstrations
 
-`pi05_mujoco.py`: openpi's `pi05_droid` (pi0.5 fine-tuned on DROID: Franka arm, parallel
-gripper) drives the H2-D's right arm and the pinch, same scene and metrics. Inputs: scene
-camera as DROID's exterior camera, a camera following the hand as the wrist camera, the 7
-arm joints and the closure as the state; outputs: joint velocities (integrated to position
-targets) and gripper position (the pinch closure), 15 Hz, 8 actions per query.
+The task as a policy sees it is in `rack_task.py`, shared by the recorder and the client so
+that both build the same scene and speak the same actions. It is DROID's format, the one
+openpi's `pi05_droid` checkpoint was trained on:
+- images: the scene camera as DROID's exterior camera, a camera following the right hand as
+  the wrist camera, 320 x 180 (openpi pads them to 224 x 224);
+- state: the 7 joints of the right arm (the H2-D's, not a Franka's) and the closure of the
+  thumb-index pinch (0 open .. 1 closed) as the gripper position;
+- actions at 15 Hz: 7 joint velocities, integrated into the arm's position targets, and the
+  gripper position, which sets the pinch posture. Motors as grasp_control.
+- prompt: which tube and which hole, e.g. "take the tube in row 3, column 7 of the rack and
+  put it into the empty hole in row 2, column 3" (the image alone does not say which of the
+  two free patches is which).
 
-The policy server runs on rbsn-ws in a container built from openpi's
-`scripts/docker/serve_policy.Dockerfile` (image `openpi_server`, weights in
-`~/h2d/openpi_cache`, port 8000 bound to the workstation's localhost; reached through an SSH
-tunnel):
+Every episode is drawn by `rack_task.sample_spec`: tube and hole, liquid volumes, rack
+position (+-1 cm), scene camera (+-1 cm, +-3 deg), and the contact parameters within the
+ranges of the sensitivity runs above (fingertip / cap friction 0.5..1.5, torsional friction
+1..20 mm, hand kp 4..12).
+
+**Demonstrations** (`record_pinch_demos.py`, synthetic): the scripted controller, recorded
+per policy frame: images and state, then the action that reproduces what the controller
+commanded over the frame. Kept only if the tube ends in its hole and nothing else was
+touched. 300 episodes (spec seed 0): 292 kept, 91 533 frames (1.7 h at 15 Hz); the 8
+others are fingertip grazes of 0.01..0.14 N (6) or failed inserts (2). Check of the format:
+the kept episodes' own actions, replayed through the policy client (`pi05_mujoco.py
+--replay`), put the tube in the hole 6 / 6.
+
+**Policy server and client.** openpi runs on rbsn-ws in a container built from openpi's
+`scripts/docker/serve_policy.Dockerfile` (image `openpi_server`, the clone at
+`~/h2d/openpi`, weights in `~/h2d/openpi_cache`, port 8000 on the workstation's localhost,
+reached through an SSH tunnel). JAX 0.5.3 runs on the RTX 5090 (driver 580); about 130 ms per
+query through the tunnel.
 
     ssh rbsn-ws 'docker run -d --name pi05_server --gpus all -p 127.0.0.1:8000:8000 \
       -e OPENPI_DATA_HOME=/cache -e PYTHONPATH=/app/src:/app/packages/openpi-client/src \
@@ -287,22 +308,33 @@ tunnel):
       /.venv/bin/python scripts/serve_policy.py policy:checkpoint --policy.config=pi05_droid \
       --policy.dir=/cache/openpi-assets/checkpoints/pi05_droid'
     ssh -N -L 8000:localhost:8000 rbsn-ws &
-    uv run --extra pi python isaac/pi05_mujoco.py isaac/build/pi05_zero_shot --episodes 5
+    uv run --extra pi --extra robotskills python isaac/pi05_mujoco.py isaac/build/eval --episodes 13 --seed 1000
 
-JAX 0.5.3 runs on the RTX 5090 (driver 580); the model takes about 20 GB, about 130 ms per
-query (through the tunnel).
+Evaluation: 52 episodes, 4 clients of 13 with spec seeds 1000..1003 (not the
+demonstrations'), 40 s each. Success: tube in the hole (labware.seated) and no other tube
+touched.
 
-Measured on the scene before the turned pinch (rack at x = 0.45, 8 free holes):
+| 2026-12-12, 52 episodes | pi05_droid zero-shot | after LoRA |
+|---|---|---|
+| Success | 0 / 52 | |
+| Tube in the hole | 0 / 52 | |
+| Tube lifted more than 2 cm | 3 / 52 (at most 4 cm) | |
+| No other tube touched | 24 / 52 | |
 
-| Run (2026-12-12), 5 episodes of 40 s, prompt "pick up the tube with the yellow cap and put it in the empty hole on the left" | Result |
-|---|---|
-| Success (in the hole, nothing else touched) | 0 / 5 |
-| Tube lifted more than 2 cm | 0 / 5 (at most 4 mm) |
-| No other tube touched | 0 / 5 (4 to 46 contacts per episode) |
+Zero-shot, as expected: DROID's joints are a Franka's and its gripper is not a Dex5. Where
+nothing is touched the hand mostly stays away from the rack.
+Video of an earlier zero-shot run: `docs/media/pi05_zero_shot_mujoco.mp4`.
 
-Expected: DROID's joints are a Franka's, not the H2-D's, and its gripper is not a Dex5. This
-is the "before" of the LoRA fine-tuning, on demonstrations of the scripted controller.
-Video: `docs/media/pi05_zero_shot_mujoco.mp4` (2x speed; scene camera | wrist camera).
+**LoRA fine-tuning** (`h2d_openpi.py`, in the same image, nothing installed on the host,
+openpi's clone not modified: the config is registered at start). pi05_droid's model (action
+horizon 15) with LoRA adapters on the PaliGemma 2B backbone and the 300M action expert, base
+weights frozen, no EMA; norm stats of our state and actions (the H2-D's joint ranges are not
+a Franka's), batch 32.
+
+    D=~/h2d/isaac_work/isaac/openpi.sh   # docker run ... openpi_server python /work/isaac/h2d_openpi.py
+    $D convert /work/demos && $D norm_stats
+    $D train --exp-name lora_v1 --steps 10000
+    DOCKER_ARGS="-p 127.0.0.1:8000:8000" $D serve --exp-name lora_v1 --step 9999
 
 ## Lab rack and BD Vacutainer tubes
 
