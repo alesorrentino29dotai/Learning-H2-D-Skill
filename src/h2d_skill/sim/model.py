@@ -495,3 +495,23 @@ def joint_dof_addr(model: mujoco.MjModel, names) -> np.ndarray:
 
 def actuator_ids(model: mujoco.MjModel, names) -> np.ndarray:
     return np.array([model.actuator(n).id for n in names])
+
+
+def lowcmd_config(side: str = "right", grasp: str = "tube") -> dict:
+    """What grasp_control.GraspController needs to know about the robot, as plain data (it
+    also runs in Isaac Sim, which reads it from a JSON file): motors, gains, hand postures,
+    grasp point. Gains: the arm ones of xr_teleoperate's H2_ArmController, the Dex5 ones of
+    dex5.PD_GAINS."""
+    from h2d_skill.sim import dex5
+
+    other = "left" if side == "right" else "right"
+    lay = dex5.layout(side)
+    point = dex5.TUBE_GRASP_POINT if grasp == "tube" else dex5.GRASP_POINT
+    gains = {f"{s}_{suffix}": list(g) for s in (side, other) for suffix, g in _ARM_GAINS.items()}
+    return {
+        "side": side, "arm": C.arm_joints(side), "other_arm": C.arm_joints(other), "arm_gains": gains,
+        "hand_driven": list(lay.driven), "hand_gains": list(dex5.PD_GAINS), "hand_torque_limit": dex5.TORQUE_LIMIT,
+        "open": dex5.open_hand(side, grasp), "closed": dex5.closed_hand(side, grasp),
+        "site_link": lay.base, "site_point": [point[0], point[1], lay.palm_sign * point[2]],
+        "held": dict(C.HELD_JOINTS),
+    }

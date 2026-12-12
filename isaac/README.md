@@ -13,6 +13,8 @@ notes ask for).
 | `check_tactile.py` | The 94 Dex5 pressure sensors of a hand; closes the right hand on a fixed cylinder and reports the force per sensor region | Isaac Sim |
 | `tactile_probe_mujoco.py` | The same tactile check in MuJoCo, for comparison | this repo |
 | `hand_postures.py` | Exports from the MuJoCo model what the Isaac scripts need: hand postures, couplings, sensor boxes, the probe | this repo |
+| `grasp_mujoco.py` | Closed-loop grasp (`sim/grasp_control.py`) of a tube or the can in MuJoCo; writes the scene for Isaac | this repo |
+| `grasp_isaac.py` | The same controller on the same scene in Isaac Sim | Isaac Sim |
 | `diagnose.py` | Steps the robot and reports where the state first becomes non-finite | Isaac Sim |
 
 ## Running it
@@ -107,13 +109,61 @@ with the tube placed up to 5 mm off, `tests/test_labware.py`).
 | Can lifted, upright at the end (axis z) | 9.8 cm, 0.999 | 9.3 cm, 0.999 |
 | Tube lifted, upright at the end | 9.8 cm, 1.000 | **dropped**: tips over as the lift starts |
 
-The tube grasp does not transfer to Isaac yet. Along the way: the arm reaches the same grasp
-point in both simulators (within 2 mm), and one Isaac run (hands with convex decomposition,
-before the sleep fix) lifted it 10.2 cm with 27 degrees of tilt, so the result flips with small
-changes. The finger force is not the cause: the joint torques and contact forces match (see
-above). What is left to look at: where the fingers and the thumb touch a 13 mm tube in each
-simulator, and the open-loop command (Isaac replays MuJoCo's joint targets and does not see
-where the tube actually is).
+The tube grasp does not transfer to Isaac this way: the replay is open loop (Isaac gets
+MuJoCo's joint targets and does not see where the tube is), and the result flips with small
+changes. The closed-loop controller below does transfer.
+
+## Closed-loop grasp, the same controller in both simulators
+
+`src/h2d_skill/sim/grasp_control.py`, modelled on how Unitree drives the H2-D in its own
+simulator (unitree_sim_isaaclab) and on the real robot (xr_teleoperate):
+- **Motor commands like `rt/lowcmd`**: every 1/30 s one command per motor, position target,
+  kp, kd and feed-forward torque; arm gains of xr_teleoperate's H2_ArmController (140/3,
+  wrist 50/2), Dex5 gains of `dex5.PD_GAINS`.
+- **Real gravity** on arms and hands in both simulators (MuJoCo: no `gravcomp` on them;
+  Isaac: gravity switched back on for their 56 links). The controller compensates it with
+  the feed-forward torque from its own model of the robot (`sim/kinematics.py`, numpy, read
+  from the URDF), as xr_teleoperate does with Pinocchio. The model matches MuJoCo's link
+  poses, Jacobian and gravity torques to 1e-6 (`tests/test_grasp_control.py`).
+- **Arm**: inverse kinematics from the measured joints toward a grasp point on the object's
+  measured pose (the simulator's pose stands in for perception); before closing, the measured
+  grasp point within 3 mm, with an integral correction; if the hand touches the object on the
+  way in, it stops there and closes.
+- **Hand**: each finger closes until its tactile force (mean over the control period) passes
+  0.2 N, then about 0.4 Nm more. Grasp accepted with two fingers and the palm or thumb on the
+  other side; otherwise, or if the object stays 2 cm behind the rising hand, it opens and
+  tries again (2 attempts).
+
+The same file runs in both: `grasp_mujoco.py` (MuJoCo side: `sim/lowcmd_mujoco.py`) and
+`grasp_isaac.py` (Isaac side: drive gains and targets, joint efforts every physics step,
+PhysX contact report per finger).
+
+```bash
+uv run python isaac/grasp_mujoco.py isaac/build/grasp_tube tube   # also writes scene.json
+$R /work/isaac/grasp_isaac.py /work/usd/h2d_dex5/h2d_dex5.usda /work/isaac/build/h2d_dex5/h2d_dex5.urdf \
+   /work/isaac/build/grasp_tube/scene.json /work/out/grasp_tube [dx dy]   # object moved by dx dy
+```
+
+| Run (2026-12-12): lift, upright at the end | MuJoCo | Isaac Sim |
+|---|---|---|
+| Tube where the scene puts it | 9.7 cm, 0.999 | 10.0 cm, 0.968 |
+| Tube moved 2 cm in -y | 9.7 cm, 0.999 | 10.0 cm, 0.969 |
+| Tube moved -2 cm in x, +2 cm in y | 9.7 cm, 1.000 | 9.9 cm, 0.906 |
+| Tube moved 2 cm in +x | 9.7 cm, 0.999 | **fails**: knocked over (2 attempts) |
+| Can | 9.8 cm, 0.999 | 9.5 cm, 0.996 |
+
+All first attempts except the failed one. Video: `docs/media/grasp_tube_closed_loop.mp4`
+(tube, left MuJoCo, right Isaac RTX).
+
+Open points:
+- In both simulators the closing fingers drag the tube about 3 cm toward the palm across the
+  table; MuJoCo's grip holds it, Isaac's tilts it (up to 25 degrees) and once knocks it over.
+  A grasp point closer to the palm needs a new sweep: moving the hand on until the palm
+  touches did not work (the palm does not face the approach direction).
+- Closing more slowly (1.5 s instead of 0.8 s) made Isaac worse: the tube slips in the grip
+  and the slip check fires.
+- Isaac's tactile force from a single physics step is mostly zero impulses with spikes; the
+  controller uses the mean over the 20 steps of a control period.
 
 ## Lab rack and BD Vacutainer tubes
 
