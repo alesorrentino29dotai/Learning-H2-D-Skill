@@ -10,7 +10,7 @@ from h2d_skill.sim import model as M
 def test_tube_specs_follow_bd_nominal_sizes():
     t = L.TUBES["k2edta_13x75"]
     assert (t.outer_diameter, t.length, t.draw_volume) == (0.013, 0.075, 4.0e-6)
-    assert t.fill_height < t.length
+    assert t.fill_height() < t.length
     assert 0.005 < t.mass < 0.015  # 4 mL of blood is about 4.2 g
 
 
@@ -38,3 +38,17 @@ def test_tubes_stand_still_in_the_rack():
     mujoco.mj_step(m, d, 1200)
     for obj, _ in tubes:
         assert d.body(obj.name).xmat[8] > 0.99
+
+
+def test_random_fill_is_reproducible_and_moves_the_centre_of_mass():
+    _, a = L.rack_with_tubes(L.demo_layout(), seed=7)
+    _, b = L.rack_with_tubes(L.demo_layout(), seed=7)
+    _, full = L.rack_with_tubes(L.demo_layout())
+    volumes = [o.mass for o, _ in a]
+    assert volumes == [o.mass for o, _ in b]
+    assert len(set(round(v, 6) for v in volumes)) == len(volumes)
+    for (obj, _), (ref, _) in zip(a, full):
+        assert obj.mass <= ref.mass
+        assert L.center_of_mass(obj)[2] >= L.center_of_mass(ref)[2] - 1e-9  # less liquid: cap weighs more
+        level = next(p for p in obj.primitives if p.material == "blood")
+        assert level.size[0] < L.TUBES["k2edta_13x75"].inner_radius

@@ -109,10 +109,18 @@ built from nominal dimensions:
 Values marked MEASURE in the code are not published (cap size, wall thickness, hole pitch and
 size, friction) and should come from a caliper on real tubes and racks.
 
+Each tube holds a random volume of blood, uniform between 20 % and 100 % of its draw volume
+(`rack_with_tubes(..., seed=7)`, reproducible). The liquid has its own mass, so mass and centre
+of mass follow the fill: with less liquid the centre of mass rises toward the cap. Four loose
+tubes stand beside the rack, because the 45 mm rack hides the liquid level of the tubes in it.
+
 `export_lab.py` writes the scene for Isaac; `lab_scene.py` builds it, lets the tubes settle for
-2 s and renders it. Tubes after 2 s: max tilt 0.29 deg in MuJoCo, 0.0 in Isaac.
+2 s and renders it, both with RTX real time and path traced. 21 tubes after 2 s: max tilt
+0.23 deg in MuJoCo, 0.0 in Isaac.
+
+Materials in Isaac: the PET body uses NVIDIA's OmniGlass MDL (IOR 1.575) as a thin-walled
+surface. The 0.8 mm wall barely bends light, and a thin-walled shell avoids nesting the liquid in
+a second refracting volume, which RTX does not handle well. The blood is an opaque dark red,
+glossy surface.
 
 ![Rack and tubes in Isaac Sim](../docs/media/lab_rack_isaac.png)
-
-The PET body renders dark: UsdPreviewSurface opacity does not give a clear plastic in RTX.
-An OmniGlass material (IOR 1.575) is the next step.

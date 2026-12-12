@@ -40,14 +40,19 @@ class TubeSpec:
     def inner_radius(self) -> float:
         return self.outer_diameter / 2 - self.wall
 
+    def fill_height(self, volume: float | None = None) -> float:
+        """Height of the liquid column for `volume` (default: the nominal draw volume)."""
+        return (self.draw_volume if volume is None else volume) / (np.pi * self.inner_radius ** 2)
+
     @property
-    def fill_height(self) -> float:
-        return self.draw_volume / (np.pi * self.inner_radius ** 2)
+    def empty_mass(self) -> float:
+        shell = np.pi * ((self.outer_diameter / 2) ** 2 - self.inner_radius ** 2) * self.length * PET_DENSITY
+        return shell + self.cap_mass
 
     @property
     def mass(self) -> float:
-        shell = np.pi * ((self.outer_diameter / 2) ** 2 - self.inner_radius ** 2) * self.length * PET_DENSITY
-        return shell + self.cap_mass + self.draw_volume * BLOOD_DENSITY
+        """Mass of a tube filled to its nominal draw volume."""
+        return self.empty_mass + self.draw_volume * BLOOD_DENSITY
 
 
 TUBES = {
@@ -98,6 +103,7 @@ class Primitive:
     rgba: tuple[float, float, float, float]
     material: str  # "pp", "pet", "blood", "cap"
     collide: bool = True
+    mass: float | None = None  # kg; None: share of the object's remaining mass, if it collides
 
 
 @dataclass
@@ -134,27 +140,46 @@ def rack(spec: RackSpec = RACK_D13, name: str = "rack") -> LabObject:
     return obj
 
 
-def tube(spec: TubeSpec, name: str) -> LabObject:
-    """Tube body (PET), blood column inside, cap. Origin at the bottom of the tube."""
+LIQUID_GAP = 0.0002  # m, between the liquid and the inner wall, so that the two surfaces never coincide
+
+
+def tube(spec: TubeSpec, name: str, volume: float | None = None) -> LabObject:
+    """Tube body (PET), blood column inside, cap. Origin at the bottom of the tube.
+
+    `volume` is the liquid volume in m3 (default: the nominal draw volume). The liquid carries
+    its own mass, so the centre of mass moves with the fill (up, toward the cap, as it empties)."""
+    volume = spec.draw_volume if volume is None else volume
     r, h = spec.outer_diameter / 2, spec.length / 2
-    obj = LabObject(name, mass=spec.mass)
+    liquid = volume * BLOOD_DENSITY
+    obj = LabObject(name, mass=spec.empty_mass + liquid)
     obj.primitives.append(Primitive(f"{name}_body", "cylinder", (r, h), (0, 0, h), (0.85, 0.9, 0.95, 0.35), "pet"))
-    fill = min(spec.fill_height, spec.length - 0.005) / 2
-    obj.primitives.append(Primitive(f"{name}_blood", "cylinder", (spec.inner_radius, fill), (0, 0, spec.wall + fill),
-                                    (0.45, 0.03, 0.05, 1.0), "blood", collide=False))
+    fill = min(spec.fill_height(volume), spec.length - 0.005) / 2
+    if fill > 0:
+        obj.primitives.append(Primitive(f"{name}_blood", "cylinder", (spec.inner_radius - LIQUID_GAP, fill),
+                                        (0, 0, spec.wall + fill), (0.45, 0.03, 0.05, 1.0), "blood",
+                                        collide=False, mass=liquid))
     cr, ch = spec.cap_diameter / 2, spec.cap_height / 2
     obj.primitives.append(Primitive(f"{name}_cap", "cylinder", (cr, ch), (0, 0, spec.length - 0.004 + ch), spec.cap_rgba, "cap"))
     return obj
 
 
-def rack_with_tubes(layout: dict[tuple[int, int], str], spec: RackSpec = RACK_D13) -> tuple[LabObject, list[tuple[LabObject, np.ndarray]]]:
+FILL_RANGE = (0.2, 1.0)  # fraction of the nominal draw volume, for random fills
+
+
+def rack_with_tubes(layout: dict[tuple[int, int], str], spec: RackSpec = RACK_D13,
+                    seed: int | None = None) -> tuple[LabObject, list[tuple[LabObject, np.ndarray]]]:
     """The rack and the tubes standing in it: `layout` maps (row, col) to a key of TUBES.
+    With a `seed`, each tube holds a random volume, uniform in FILL_RANGE of its draw volume
+    (under-filled tubes are common); without, every tube holds its nominal volume.
     Returns the rack and, for each tube, its object and position relative to the rack origin."""
+    rng = None if seed is None else np.random.default_rng(seed)
     centers = spec.hole_centers()
     tubes = []
     for (row, col), kind in sorted(layout.items()):
         x, y = centers[row * spec.cols + col]
-        tubes.append((tube(TUBES[kind], f"tube_{row}_{col}"), np.array([x, y, spec.plate])))
+        t = TUBES[kind]
+        volume = None if rng is None else t.draw_volume * rng.uniform(*FILL_RANGE)
+        tubes.append((tube(t, f"tube_{row}_{col}", volume), np.array([x, y, spec.plate])))
     return rack(spec), tubes
 
 
@@ -169,7 +194,8 @@ def add_mujoco(spec, obj: LabObject, pos, group: int = 1) -> None:
     body = spec.worldbody.add_body(name=obj.name, pos=list(pos))
     if not obj.fixed:
         body.add_freejoint(name=f"{obj.name}_free")
-    collide_mass = sum(1 for p in obj.primitives if p.collide)
+    fixed_mass = sum(p.mass for p in obj.primitives if p.mass is not None)
+    shared = sum(1 for p in obj.primitives if p.collide and p.mass is None)
     for p in obj.primitives:
         kind = mujoco.mjtGeom.mjGEOM_BOX if p.kind == "box" else mujoco.mjtGeom.mjGEOM_CYLINDER
         size = list(p.size) + [0.0] * (3 - len(p.size))
@@ -177,11 +203,24 @@ def add_mujoco(spec, obj: LabObject, pos, group: int = 1) -> None:
         if p.collide:
             geom.friction = list(FRICTION.get(p.material, (0.5, 0.005, 0.0001)))
             geom.condim = 4
-            if not obj.fixed:
-                geom.mass = obj.mass / collide_mass
         else:
             geom.contype = geom.conaffinity = 0
-            geom.mass = 0.0
+        if obj.fixed:
+            continue
+        if p.mass is not None:
+            geom.mass = p.mass
+        else:
+            geom.mass = (obj.mass - fixed_mass) / shared if p.collide else 0.0
+
+
+def center_of_mass(obj: LabObject) -> list[float]:
+    """Centre of mass in the object's frame, with the same mass split as add_mujoco."""
+    fixed_mass = sum(p.mass for p in obj.primitives if p.mass is not None)
+    shared = [p for p in obj.primitives if p.collide and p.mass is None]
+    weights = [(p.mass, p.pos) for p in obj.primitives if p.mass is not None]
+    weights += [((obj.mass - fixed_mass) / len(shared), p.pos) for p in shared]
+    total = sum(w for w, _ in weights)
+    return (sum(w * np.asarray(pos) for w, pos in weights) / total).tolist() if total else [0.0, 0.0, 0.0]
 
 
 def as_dict(objects: list[tuple[LabObject, np.ndarray]]) -> list[dict]:
@@ -189,6 +228,7 @@ def as_dict(objects: list[tuple[LabObject, np.ndarray]]) -> list[dict]:
     out = []
     for obj, pos in objects:
         out.append({"name": obj.name, "fixed": obj.fixed, "mass": obj.mass, "pos": [float(v) for v in pos],
+                    "com": center_of_mass(obj),
                     "primitives": [{"name": p.name, "kind": p.kind, "size": list(p.size), "pos": list(p.pos),
                                     "rgba": list(p.rgba), "material": p.material, "collide": p.collide}
                                    for p in obj.primitives]})

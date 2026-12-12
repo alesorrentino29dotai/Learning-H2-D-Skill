@@ -5,8 +5,12 @@
 Builds the same objects as MuJoCo (exported by export_lab.py), lets the tubes settle in the
 rack for 2 s, renders the close and wide cameras with RTX, and prints one RESULT line with the
 same settling check as MuJoCo. Materials:
-- tube: PET, transparent, index of refraction 1.575 (secondary source), thin glossy shell;
-- blood: dark red, opaque; cap: the BD colour; rack: natural polypropylene, matte off-white.
+- tube: PET with NVIDIA's OmniGlass MDL, index of refraction 1.575 (secondary source), as a
+  thin-walled surface: the 0.8 mm wall barely bends light, and a thin-walled glass shows the
+  liquid inside without nesting two refracting volumes, which RTX handles poorly;
+- blood: dark red, opaque, glossy, its level set by the tube's random volume;
+- cap: the BD colour; rack: natural polypropylene, matte off-white.
+Renders each camera twice: RTX real time and path traced (`<camera>_rt`, `<camera>_pt`).
 """
 
 import json
@@ -18,6 +22,7 @@ from isaacsim import SimulationApp
 
 app = SimulationApp({"headless": True, "width": 960, "height": 720})
 
+import carb  # noqa: E402
 import isaacsim.core.experimental.utils.app as app_utils  # noqa: E402
 import isaacsim.core.experimental.utils.stage as stage_utils  # noqa: E402
 import numpy as np  # noqa: E402
@@ -51,24 +56,34 @@ def material(key: str, rgba, kind: str) -> UsdShade.Material:
         return materials[path]
     mat = UsdShade.Material.Define(stage, path)
     shader = UsdShade.Shader.Define(stage, path + "/Shader")
+    if kind == "pet":
+        shader.SetSourceAsset("OmniGlass.mdl", "mdl")
+        shader.SetSourceAssetSubIdentifier("OmniGlass", "mdl")
+        shader.CreateInput("glass_color", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(0.97, 0.98, 1.0))
+        shader.CreateInput("glass_ior", Sdf.ValueTypeNames.Float).Set(float(scene["pet_ior"]))
+        shader.CreateInput("thin_walled", Sdf.ValueTypeNames.Bool).Set(True)
+        shader.CreateInput("frosting_roughness", Sdf.ValueTypeNames.Float).Set(0.02)
+        shader.CreateOutput("out", Sdf.ValueTypeNames.Token)
+        for output in ("surface", "volume", "displacement"):
+            getattr(mat, f"Create{output.capitalize()}Output")("mdl").ConnectToSource(shader.ConnectableAPI(), "out")
+        add_friction(mat, kind)
+        materials[path] = mat
+        return mat
     shader.CreateIdAttr("UsdPreviewSurface")
     shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgba[:3]))
-    if kind == "pet":
-        shader.CreateInput("opacity", Sdf.ValueTypeNames.Float).Set(0.18)
-        shader.CreateInput("ior", Sdf.ValueTypeNames.Float).Set(float(scene["pet_ior"]))
-        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.05)
-        shader.CreateInput("specularColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(1.0, 1.0, 1.0))
-        shader.CreateInput("useSpecularWorkflow", Sdf.ValueTypeNames.Int).Set(1)
-    else:
-        shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set({"pp": 0.75, "cap": 0.45, "blood": 0.3}.get(kind, 0.5))
+    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set({"pp": 0.75, "cap": 0.45, "blood": 0.15}.get(kind, 0.5))
     shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)
     mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+    add_friction(mat, kind)
+    materials[path] = mat
+    return mat
+
+
+def add_friction(mat: UsdShade.Material, kind: str) -> None:
     if kind in FRICTION:
         physics = UsdPhysics.MaterialAPI.Apply(mat.GetPrim())
         physics.CreateStaticFrictionAttr(FRICTION[kind])
         physics.CreateDynamicFrictionAttr(FRICTION[kind])
-    materials[path] = mat
-    return mat
 
 
 def place(prim, pos, scale=None) -> None:
@@ -90,7 +105,9 @@ for obj in scene["objects"]:
     place(root.GetPrim(), obj["pos"])
     if not obj["fixed"]:
         UsdPhysics.RigidBodyAPI.Apply(root.GetPrim())
-        UsdPhysics.MassAPI.Apply(root.GetPrim()).CreateMassAttr(obj["mass"])
+        mass = UsdPhysics.MassAPI.Apply(root.GetPrim())
+        mass.CreateMassAttr(obj["mass"])
+        mass.CreateCenterOfMassAttr(Gf.Vec3f(*obj["com"]))
         tubes.append(obj["name"])
     for p in obj["primitives"]:
         path = f"{root.GetPath()}/{p['name']}"
@@ -138,9 +155,14 @@ for _ in range(int(2.0 / DT)):
 end, quats = bodies.get_world_poses()
 end, quats = np.asarray(end.numpy()), np.asarray(quats.numpy())
 axis_z = 1 - 2 * (quats[:, 1] ** 2 + quats[:, 2] ** 2)
-for _ in range(3):  # let the path tracer accumulate a few samples
-    rep.orchestrator.step(rt_subframes=8, pause_timeline=True, delta_time=0.0)
-images = {name: np.asarray(a.get_data())[..., :3] for name, a in annotators.items()}
+images = {}
+settings = carb.settings.get_settings()
+for mode, render_mode, subframes in (("rt", "RaytracedLighting", 8), ("pt", "PathTracing", 64)):
+    settings.set("/rtx/rendermode", render_mode)
+    settings.set("/rtx/pathtracing/spp", 4)
+    for _ in range(3):
+        rep.orchestrator.step(rt_subframes=subframes, pause_timeline=True, delta_time=0.0)
+    images.update({f"{name}_{mode}": np.asarray(a.get_data())[..., :3].copy() for name, a in annotators.items()})
 np.savez_compressed(out / "lab_frames.npz", **images)
 result = {
     "simulator": "isaac", "tubes": len(tubes),
