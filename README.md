@@ -163,6 +163,8 @@ Simulation render: a scripted power grasp with the right Dex5 lifts the can upri
 sensors on palm and fingertips read 64 N in total. Policies, datasets and the V&V suite still
 use the Dex3 hands.
 
+The same robot runs in Isaac Sim 6.0.1 as the second simulator: see [isaac/README.md](isaac/README.md).
+
 ## Deployment simulation and V&V
 
 A policy is trained in the training environments and judged somewhere else: the deployment

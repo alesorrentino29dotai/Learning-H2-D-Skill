@@ -9,3 +9,4 @@ wandb/
 MUJOCO_LOG.TXT
 reports/
 !docs/media/*.mp4
+isaac/build/
