@@ -67,26 +67,31 @@ container offline (its telemetry and asset hub then just log warnings).
 
 The 94 sensors per hand are the same boxes in both simulators (exported from `sim/dex5.py`):
 centre, orientation and size on the surface of their link. In MuJoCo each box is a touch
-sensor. In Isaac, a contact sensor counts the contacts within a sphere around its centre,
-which on a grid of boxes either leaves gaps or counts a contact twice: a first version with
-one sphere per sensor saw the palm only, while the fingers were touching between the spheres.
-So each sensing link (palm, and tip, pad and root of the fingers) gets one contact sensor that
-reports all its contacts, and each contact's normal force goes to the box it falls in.
+sensor. In Isaac the contacts come from PhysX's own contact report: each sensing link (palm,
+and tip, pad and root of the fingers) reports its contact points, and each point's normal
+force, |impulse . normal| / dt, goes to the box it falls in.
+
+Isaac's contact sensor (`isaacsim.sensors.experimental.physics`) is not used: with the fingers
+pressing on the probe it listed the contacts but with zero impulses (about 1 N in all), and it
+saw no contact at all under a 0.1 kg box resting on the ground. PhysX's report for the same
+step gives forces that balance the finger joint torques.
 
 Check: the right hand closes for 2 s around a fixed cylinder of the can's size, centred on its
-grasp point.
+grasp point. Both scripts also print the torque of each finger joint.
 
 | | Isaac Sim 6.0.1 | MuJoCo 4.0.1 |
 |---|---|---|
-| Regions in contact | ring and little tips (21 contacts) | palm, index, middle, ring and little tips |
-| Total | 1.1 N | 71.4 N |
+| Normal force, all hand-probe contacts | 51.1 N | 58.3 N |
+| Sum of the tactile sensors | 51.1 N | 71.4 N |
+| Palm | 27.6 N | 31.0 N |
+| Index / middle / ring / little tip | 7.5 / 4.6 / 5.9 / 5.6 N | 11.5 / 4.9 / 10.7 / 13.4 N |
+| Finger joint torques, root / middle joint | 0.29 to 0.37 / 0.17 to 0.27 Nm | 0.03 to 0.09 / 0.27 to 0.37 Nm |
 
-With the hand's weight compensated, Isaac's fingers squeeze the cylinder with about 1 N in all.
-An earlier version, with gravity on the hands, read 29 N: most of it was the hand's weight
-resting on the cylinder, not the fingers. MuJoCo's soft contacts read 71 N; a finger at its
-0.93 Nm torque limit can push with roughly 10 to 20 N at the tip. This gap is open: it is the
-first thing to look at in Isaac (drive units and force limits of the finger joints, contact
-offsets), and only a measurement on the real Dex5-1P will say which simulator is closer.
+Same actuators in both (kp 1.5 Nm/rad, kd 0.1, limit 0.93 Nm), similar torques and similar
+contact force. Two differences remain: the fingers load different joints (Isaac the root,
+MuJoCo the middle one), and MuJoCo's touch sensors add up to more than its contacts (71.4
+against 58.3 N), so some contacts are counted by two neighbouring boxes. Which simulator is
+closer to the real Dex5-1P needs a measurement on the hand.
 
 ## Same grasp in both simulators
 
@@ -105,7 +110,10 @@ with the tube placed up to 5 mm off, `tests/test_labware.py`).
 The tube grasp does not transfer to Isaac yet. Along the way: the arm reaches the same grasp
 point in both simulators (within 2 mm), and one Isaac run (hands with convex decomposition,
 before the sleep fix) lifted it 10.2 cm with 27 degrees of tilt, so the result flips with small
-changes. It is consistent with the weak finger force above.
+changes. The finger force is not the cause: the joint torques and contact forces match (see
+above). What is left to look at: where the fingers and the thumb touch a 13 mm tube in each
+simulator, and the open-loop command (Isaac replays MuJoCo's joint targets and does not see
+where the tube actually is).
 
 ## Lab rack and BD Vacutainer tubes
 

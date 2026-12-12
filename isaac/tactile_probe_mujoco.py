@@ -42,7 +42,17 @@ def run(probe: dict) -> dict:
     regions: dict[str, float] = {}
     for name, value in zip(tactile.names, raw):
         regions[name.rsplit("_", 1)[0]] = regions.get(name.rsplit("_", 1)[0], 0.0) + float(value)
+    # All hand-probe contacts, normal force, whether or not a sensor covers them (as Isaac's
+    # contact_force_n), and the finger joint torques they balance.
+    probe_id, force = m.geom("probe").id, np.zeros(6)
+    contact_force = 0.0
+    for i, c in enumerate(d.contact[:d.ncon]):
+        if probe_id in (c.geom1, c.geom2):
+            mujoco.mj_contactForce(m, d, i, force)
+            contact_force += abs(force[0])
+    torques = {n: round(float(d.actuator_force[m.actuator(n).id]), 3) for n in dex5.closed_hand(side)}
     return {"simulator": "mujoco", "total_n": round(float(raw.sum()), 2), "active_taxels": int((raw > 0.098).sum()),
+            "contact_force_n": round(contact_force, 2), "finger_torques_nm": torques,
             "regions_n": {k: round(v, 2) for k, v in regions.items() if v > 0.098}}
 
 

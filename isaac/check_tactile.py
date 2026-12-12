@@ -2,12 +2,15 @@
 
     ./python.sh /work/isaac/check_tactile.py /work/usd/h2d_dex5/h2d_dex5.usda /work/isaac/build/hand_postures.json
 
-Isaac's contact sensor counts the contacts within a sphere around its centre; the 94 sensors
-of the Dex5-1P tile the surface in boxes, and spheres either leave gaps between them or
-overlap and count a contact twice. So each sensing link gets one contact sensor that reports
-every contact of the link, and each contact is then assigned to the box (the same boxes as
-the MuJoCo touch sites) it falls in, with its normal force. The right hand closes around a
-fixed can-sized cylinder for 2 s; prints one JSON line starting with RESULT.
+The contacts come from PhysX's own contact report, not from Isaac's contact sensor
+(isaacsim.sensors.experimental.physics): with the same contacts in place, the sensor returned
+zero impulses, while PhysX's report gave the forces that balance the finger joint torques.
+Each sensing link reports its contacts; each contact point is assigned to the box (the same
+boxes as the MuJoCo touch sites) it falls in, with its normal force |impulse . normal| / dt.
+
+The right hand closes around a fixed can-sized cylinder for 2 s; prints one JSON line starting
+with RESULT, with the torque of the finger joints as a check: the contact forces must balance
+it (MuJoCo's tactile_probe_mujoco.py prints the same).
 """
 
 import json
@@ -23,8 +26,8 @@ import numpy as np  # noqa: E402
 from isaacsim.core.experimental.objects import GroundPlane  # noqa: E402
 from isaacsim.core.experimental.prims import Articulation  # noqa: E402
 from isaacsim.core.simulation_manager import SimulationManager  # noqa: E402
-from isaacsim.sensors.experimental.physics import Contact, ContactSensor  # noqa: E402
-from pxr import Gf, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
+import omni.physx  # noqa: E402
+from pxr import Gf, PhysicsSchemaTools, PhysxSchema, UsdGeom, UsdPhysics, UsdShade  # noqa: E402
 
 usd, data_path = sys.argv[1], sys.argv[2]
 data = json.load(open(data_path))
@@ -66,11 +69,9 @@ taxels = data[side]["taxels"]
 by_link: dict[str, list[int]] = {}
 for i, taxel in enumerate(taxels):
     by_link.setdefault(taxel["link"], []).append(i)
-link_sensors = {
-    link: ContactSensor(Contact.create(f"{links[link]}/tactile", min_threshold=0.0, max_threshold=1.0e6,
-                                       radius=-1.0, translations=np.zeros((1, 3))))
-    for link in by_link
-}
+for link in by_link:
+    PhysxSchema.PhysxContactReportAPI.Apply(stage.GetPrimAtPath(links[link])).CreateThresholdAttr(0.0)
+link_of_path = {path: name for name, path in links.items() if name in by_link}
 
 SimulationManager.setup_simulation(dt=DT, device="cpu")
 robot = Articulation("/World/H2D/Geometry")
@@ -85,27 +86,40 @@ for _ in range(int(2.0 / DT)):
     SimulationManager.step()
 
 
-def vec(v) -> np.ndarray:
-    return np.array([v["x"], v["y"], v["z"]]) if isinstance(v, dict) else np.asarray(v, dtype=float)
+contacts: list[tuple[str, np.ndarray, float]] = []  # link, world position, normal force
 
+
+def on_report(headers, points, *_):
+    contacts.clear()
+    for header in headers:
+        bodies = (str(PhysicsSchemaTools.intToSdfPath(header.actor0)), str(PhysicsSchemaTools.intToSdfPath(header.actor1)))
+        link = next((link_of_path[b] for b in bodies if b in link_of_path), None)
+        if link is None:
+            continue
+        for k in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data):
+            point = points[k]
+            impulse, normal = np.array(point.impulse, dtype=float), np.array(point.normal, dtype=float)
+            contacts.append((link, np.array(point.position, dtype=float), abs(float(impulse @ normal)) / DT))
+
+
+subscription = omni.physx.get_physx_simulation_interface().subscribe_contact_report_events(on_report)
+SimulationManager.step()  # one more step, reported
+torques = np.asarray(robot.get_dof_projected_joint_forces().numpy()).reshape(-1)
 
 forces = np.zeros(len(taxels))
-contacts_seen = unassigned = 0
+unassigned = 0
 cache = UsdGeom.XformCache()
-for link, sensor in link_sensors.items():
+for link, position, normal_force in contacts:
     world_to_link = np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(links[link])).GetInverse()).T
-    for contact in sensor.get_raw_data():
-        contacts_seen += 1
-        point = world_to_link @ np.append(vec(contact["position"]), 1.0)
-        normal_force = abs(float(vec(contact["impulse"]) @ vec(contact["normal"]))) / max(float(contact["dt"]), 1e-9)
-        for i in by_link[link]:
-            t = taxels[i]
-            local = rotation(t["quat"]).T @ (point[:3] - np.array(t["pos"]))
-            if np.all(np.abs(local) <= np.array(t["half_size"])):
-                forces[i] += normal_force
-                break
-        else:
-            unassigned += 1
+    point = world_to_link @ np.append(position, 1.0)
+    for i in by_link[link]:
+        t = taxels[i]
+        local = rotation(t["quat"]).T @ (point[:3] - np.array(t["pos"]))
+        if np.all(np.abs(local) <= np.array(t["half_size"])):
+            forces[i] += normal_force
+            break
+    else:
+        unassigned += 1
 
 regions: dict[str, float] = {}
 for t, value in zip(taxels, forces):
@@ -113,7 +127,9 @@ for t, value in zip(taxels, forces):
     regions[region] = regions.get(region, 0.0) + float(value)
 result = {
     "simulator": "isaac", "sensors": len(taxels), "total_n": round(float(forces.sum()), 2),
-    "active_taxels": int((forces > 0.098).sum()), "contacts": contacts_seen, "outside_sensors": unassigned,
+    "active_taxels": int((forces > 0.098).sum()), "contacts": len(contacts), "outside_sensors": unassigned,
+    "contact_force_n": round(sum(f for _, _, f in contacts), 2),
+    "finger_torques_nm": {j: round(float(torques[dofs.index(j)]), 3) for j in data[side]["closed"]},
     "regions_n": {k: round(v, 2) for k, v in regions.items() if v > 0.098},
 }
 print("RESULT " + json.dumps(result), flush=True)
