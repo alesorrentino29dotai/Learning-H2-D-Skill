@@ -129,8 +129,17 @@ def _add_planar_base(robot: ET.Element) -> None:
             ET.SubElement(joint, "limit", lower="-50", upper="50", effort="5000", velocity="2")
 
 
-def _robot_spec() -> mujoco.MjSpec:
+HANDS = ("dex3", "dex5")
+
+
+def _robot_spec(hands: str = "dex3") -> mujoco.MjSpec:
     spec = _load_urdf(H2D_URDF, drop="dex1", edit=_add_planar_base)
+    if hands == "dex5":
+        from h2d_skill.sim import dex5
+
+        for side in C.SIDES:
+            dex5.attach(spec, side)
+        return spec
     for side in C.SIDES:
         frame = spec.body(f"{side}_wrist_yaw_link").add_frame(pos=list(DEX3_MOUNT[side]))
         with warnings.catch_warnings():
@@ -206,7 +215,44 @@ def _add_chassis_sensors(spec: mujoco.MjSpec) -> None:
         )
 
 
-def _add_robot_extras(spec: mujoco.MjSpec) -> None:
+def _add_dex5_hands(spec: mujoco.MjSpec, joints: dict) -> None:
+    from h2d_skill.sim import dex5
+
+    kp, kd = dex5.PD_GAINS
+    for side in C.SIDES:
+        lay = dex5.layout(side)
+        for name in lay.joints:
+            joint = joints[name]
+            _set_joint_dynamics(joint, HAND_FRICTIONLOSS)
+            joint.actfrcrange = [-dex5.TORQUE_LIMIT, dex5.TORQUE_LIMIT]
+            joint.actfrclimited = mujoco.mjtLimited.mjLIMITED_TRUE
+        for name in lay.driven:
+            _position_actuator(spec, joints[name], kp, kd)
+        dex5.add_coupling(spec, side)
+        dex5.add_tactile(spec, side)
+        dex5.add_grasp_site(spec, side)
+        spec.body(lay.base).add_camera(
+            name=f"wrist_{side}", pos=[0.0, -0.03, lay.palm_sign * 0.085],
+            quat=_camera_quat_in_hand(side), fovy=80.0,
+        )
+
+
+def _camera_quat_in_hand(side: str) -> list[float]:
+    """Wrist camera in the Dex5 base frame, looking like the Dex3 one: forward and 35 degrees down."""
+    from h2d_skill.sim import dex5
+
+    hand = np.zeros(9)
+    mujoco.mju_quat2Mat(hand, np.array(dex5.mount_quat(side)))
+    a = math.radians(35.0)
+    x_axis, y_axis = np.array([0.0, -1.0, 0.0]), np.array([math.sin(a), 0.0, math.cos(a)])
+    cam = np.stack([x_axis, y_axis, np.cross(x_axis, y_axis)], axis=1)  # columns in wrist frame
+    local = hand.reshape(3, 3).T @ cam
+    quat = np.zeros(4)
+    mujoco.mju_mat2Quat(quat, local.reshape(-1))
+    return quat.tolist()
+
+
+def _add_robot_extras(spec: mujoco.MjSpec, hands: str = "dex3") -> None:
     joints = {j.name: j for j in spec.joints}
 
     # The URDFs give every link a visual and a collision geometry (a convex hull in MuJoCo).
@@ -231,6 +277,8 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
             joint = joints[f"{side}_{suffix}"]
             _set_joint_dynamics(joint)
             _position_actuator(spec, joint, kp, kd)
+        if hands == "dex5":
+            continue
         kp, kd = _HAND_GAINS
         for name in C.hand_joints(side):
             _set_joint_dynamics(joints[name], HAND_FRICTIONLOSS)
@@ -243,6 +291,8 @@ def _add_robot_extras(spec: mujoco.MjSpec) -> None:
             xyaxes=_tilted_camera_axes(35.0), fovy=80.0,
         )
 
+    if hands == "dex5":
+        _add_dex5_hands(spec, joints)
     for name, (kp, kd) in _HELD_GAINS.items():
         _set_joint_dynamics(joints[name])
         _position_actuator(spec, joints[name], kp, kd)
@@ -402,17 +452,19 @@ def _add_teleop_targets(spec: mujoco.MjSpec) -> None:
 SCENES = ("tabletop", "room")
 
 
-def build_spec(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.MjSpec:
+def build_spec(scene: str = "tabletop", teleop_targets: bool = False, hands: str = "dex3") -> mujoco.MjSpec:
     if scene not in SCENES:
         raise ValueError(f"unknown scene {scene!r}, expected one of {SCENES}")
-    spec = _robot_spec()
+    if hands not in HANDS:
+        raise ValueError(f"unknown hands {hands!r}, expected one of {HANDS}")
+    spec = _robot_spec(hands)
     spec.option.timestep = TIMESTEP
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
     spec.option.impratio = 10.0
     spec.visual.global_.offwidth = 1280
     spec.visual.global_.offheight = 960
-    _add_robot_extras(spec)
+    _add_robot_extras(spec, hands)
     _add_common_scene(spec)
     if scene == "room":
         _add_room(spec)
@@ -422,10 +474,10 @@ def build_spec(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.
     return spec
 
 
-def build_model(scene: str = "tabletop", teleop_targets: bool = False) -> mujoco.MjModel:
+def build_model(scene: str = "tabletop", teleop_targets: bool = False, hands: str = "dex3") -> mujoco.MjModel:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        return build_spec(scene, teleop_targets).compile()
+        return build_spec(scene, teleop_targets, hands).compile()
 
 
 def joint_qpos_addr(model: mujoco.MjModel, names) -> np.ndarray:

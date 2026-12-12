@@ -142,6 +142,27 @@ right-drag moves it in the view plane and Ctrl + left-drag rotates it. The overl
 finger tracking error, grip force on the can and whether the target is reachable; the
 strip at the bottom shows the three policy cameras. F toggles the contact-force arrows.
 
+## Dex5 hands with tactile sensing
+
+`build_model(..., hands="dex5")` mounts Unitree Dex5-1 hands instead of the Dex3-1
+(`src/h2d_skill/sim/dex5.py`). Taken from Unitree: the URDFs of both hands (`unitree_ros`,
+`dex5_1`), joint ranges, the 0.93 Nm torque limit, 16 driven joints out of 20, and the 94
+pressure sensors of the Dex5-1P with their layout (palm 2x5; tip and pad of each finger 2x3;
+root of four fingers 2x3) and 10 g to 2500 g range. Each sensor is a MuJoCo touch sensor on a
+patch of the link surface; `dex5.Tactile` reads the 94 forces in newtons, clipped to that range.
+
+Assumed, because Unitree does not publish them: which joint is coupled and its ratio (the
+distal joint of each finger follows the middle one in proportion to their ranges), PD gains
+(the Dex3 ones), joint damping and friction, the mount on the H2-D wrist, the exact place of
+each sensor, and the mapping of the 94 values onto the SDK's `HandState_` message. The
+right-hand URDF gives a torque limit of 0 for fingers 2 to 5; the left hand's value is used.
+
+![Dex5 power grasp](docs/media/dex5_grasp.png)
+
+Simulation render: a scripted power grasp with the right Dex5 lifts the can upright; 10
+sensors on palm and fingertips read 64 N in total. Policies, datasets and the V&V suite still
+use the Dex3 hands.
+
 ## Deployment simulation and V&V
 
 A policy is trained in the training environments and judged somewhere else: the deployment
