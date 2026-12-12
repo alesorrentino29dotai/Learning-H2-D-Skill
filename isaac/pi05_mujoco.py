@@ -160,7 +160,7 @@ def episode(policy: PolicyClient, seed: int, prompt: str, out: Path, index: int)
 
     bottom = d.qpos[m.joint(f"{body}_free").qposadr[0]:][:3]
     hole_error = float(np.linalg.norm(bottom[:2] - place["hole"]))
-    above_base = float(bottom[2] - M.TABLE_TOP_Z - L.RACK_D13.plate)
+    above_base = float(bottom[2] - place["base_z"])
     result = {
         "episode": index, "seed": seed, "prompt": prompt, "time_s": round(d.time, 2),
         "max_lift_m": round(top_z - start_z, 3), "picked": top_z - start_z > 0.02,

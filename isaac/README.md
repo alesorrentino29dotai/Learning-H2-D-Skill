@@ -185,9 +185,8 @@ against a rack full of 13x100 tubes:
   the caps and 13 holes must be free, tall tubes or not (`dex5.PINCH_FREE`: 11 for 2 mm at
   rest, 2 more for the thumb coming down). The scene leaves them free around the tube and
   the target hole, every other hole holds a tube;
-- the right arm holds that turned hand within 0.5 mm over every hole at the caps' height,
-  rack at x = 0.42 m (at 0.45 the last two columns came 2..3 mm off and the thumb grazed);
-  13 cm above it is out of reach (wrist yaw limit: 2..3 cm, 9 degrees off), harmless there.
+- the right arm must hold that turned hand from the caps' height to 12 cm above: on a
+  0.84 m table with the rack at x = 0.40 m (below).
   Turning the hand flat while lifting was tried: the tube turns with it (friction at the
   tips) and swings into the others.
 
@@ -235,15 +234,39 @@ What it needed, and what it tells:
   centimetre is now slow; where the arm cannot hold both, the IK keeps the position
   (rotation weight 0.3: the tube follows the pinch point, not the hand's turn).
 
-| Run (2026-12-12), Isaac Sim 6.0.1, 4 pairs | Result |
-|---|---|
-| In the hole, upright within 2.4 degrees, axis 0.43-0.45 mm | 4 / 4, 20-24 s, 1-3 inserts |
-| Hand against other tubes | never |
-| Tube against other tubes | 4 / 4, 0.06-0.29 N, always the diagonal neighbour (+1 row, +1 column) at 6.5 s, coming out of its hole |
-| Same pairs in MuJoCo | 4 / 4, nothing touched; 18 / 18 random pairs clean |
+**Table lowered to 0.84 m for this scene** (`RACK["table_z"]`; the other scenes keep
+`model.TABLE_TOP_Z` = 0.92), rack at x = 0.40. The turned pinch must be held until the
+tube's bottom is above the other caps, 12 cm up; at 0.92 m that is beyond the wrist's yaw
+range (IK 29 mm / 10 degrees off at the top), the hand tilts and the tube, held rigidly about
+the other axes, tilts with it into its diagonal neighbour. At 0.84 m: at most 5 mm / 1.7
+degrees, at the top only. Lower, the rack's corners go off (0.77 m: 16 mm).
 
-The two simulators agree on everything but that graze, and on parameters that are ours:
-to be checked by a sensitivity run (torsion, friction, hand gains) and then on the Dex5.
+**Sensitivity** (2026-12-12): one parameter at a time around the chosen values, the
+contacts of the hand and of the tube with any other tube recorded.
+
+| Setting | MuJoCo 0.92 m, 6 pairs | MuJoCo 0.84 m, 6 pairs | Isaac 0.92 m, 3 pairs | Isaac 0.84 m, 3 pairs |
+|---|---|---|---|---|
+| chosen (torsion 0.02 m MuJoCo / 5 mm Isaac, friction 1.5, kp 8) | 6 / 6 clean | 6 / 6 clean | 3 in, 0 clean | 3 in, 2 clean |
+| torsion 0.005 m / 2 mm | 6 in, 2 clean | 6 / 6 clean | 3 in, 0 clean | 3 in, 2 clean |
+| torsion 0.001 m / none | 6 in, 1 clean | 6 / 6 clean | 1 in, 0 clean | 0 in |
+| friction 0.9 | 6 in, 2 clean | 6 / 6 clean | 3 in, 0 clean | 3 in, 2 clean |
+| friction 0.5 | 6 in, 2 clean | 6 / 6 clean | 3 in, 0 clean | 3 in, 2 clean |
+| hand kp 4 | 6 / 6 clean | 6 / 6 clean | 2 in, 0 clean | 3 in, 1 clean |
+| hand kp 12 | 6 in, 3 clean | 6 / 6 clean | 3 in, 1 clean | 3 in, 2 clean |
+
+"in": in the hole; "clean": in the hole, nothing else touched. Friction is the fingertip /
+cap pair's (both simulators take the larger of the two materials: the hand's 1.5 decided).
+What it tells:
+- at 0.92 m the contacts (0.03-0.5 N, the tube against its diagonal neighbour coming out)
+  went away in MuJoCo only with high torsional friction and friction: a parameter effect.
+  At 0.84 m they are gone in both simulators, for every setting but no torsion in Isaac;
+- Isaac needs some torsional friction (PhysX point contacts): without it the hanging tube
+  swings and jams, at either height. Any pad does (2 mm as 5 mm);
+- left in Isaac at 0.84 m: picking (2,8) the thumb's links hit tube (4,5) or (4,6) while
+  closing (4-15 N), in every setting; MuJoCo, same scene, touches nothing. The two
+  simulators' collision shapes of the thumb are to be compared.
+
+MuJoCo at 0.84 m, 12 random pairs: 11 clean; (4,8) -> (1,5) failed after 4 inserts.
 
 ## pi0.5 zero-shot on the same task
 

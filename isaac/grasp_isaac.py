@@ -19,6 +19,7 @@ Writes `frames.npz` (RTX, the camera of the MuJoCo video) and `log.json`; prints
 """
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -75,7 +76,15 @@ target_path = f"/World/Lab/{scene['target']}"
 # Torsional friction of the fingertip pads on the cap: PhysX contacts are points and a tube
 # held between two tips swung about the pinch axis for 10 s and more; MuJoCo has it (condim 4,
 # 0.02 m on the hand). A 5 mm pad, MEASURE.
-TORSION_PATCH = 0.005
+TORSION_PATCH = float(os.environ.get("H2D_TORSION_PATCH", 0.005))
+# Fingertip / cap friction: the hand's material is 1.5 with "max" combine, so 1.5 on the cap
+# (also MuJoCo's max). H2D_GRIP_FRICTION sets both, for sensitivity runs. MEASURE.
+GRIP_FRICTION = os.environ.get("H2D_GRIP_FRICTION")
+if GRIP_FRICTION is not None:
+    for prim in stage.Traverse():
+        if prim.HasAPI(UsdPhysics.MaterialAPI) and (prim.GetName() == "finger" or prim.GetName().startswith("cap_")):
+            UsdPhysics.MaterialAPI(prim).GetStaticFrictionAttr().Set(float(GRIP_FRICTION))
+            UsdPhysics.MaterialAPI(prim).GetDynamicFrictionAttr().Set(float(GRIP_FRICTION))
 for prim in stage.GetPrimAtPath(target_path).GetChildren() if stage.GetPrimAtPath(target_path) else ():
     if prim.GetName().endswith("_cap") and prim.HasAPI(UsdPhysics.CollisionAPI):
         PhysxSchema.PhysxCollisionAPI.Apply(prim).CreateMinTorsionalPatchRadiusAttr(TORSION_PATCH)
@@ -201,7 +210,8 @@ for entry, pose in zip(controller.log, poses):
 result = {"simulator": "isaac", "object": scene["kind"], "offset_m": offset.round(3).tolist(), "phase": controller.phase,
           "attempts": controller.attempt, "time_s": round(t, 2), "lift_m": round(float(final[2] - start_z), 3),
           "upright": round(float(1 - 2 * (qx * qx + qy * qy)), 3), "touch_n": controller.log[-1]["touch"],
-          "weighted_links": weighted, "frames": len(frames)}
+          "weighted_links": weighted, "frames": len(frames), "torsion_patch_m": TORSION_PATCH,
+          "grip_friction": float(GRIP_FRICTION) if GRIP_FRICTION else None, "hand_gains": config["hand_gains"]}
 if place:
     result["hole_error_mm"] = round(1000 * float(np.linalg.norm(final[:2] - np.array(place["hole"]))), 2)
     result["bottom_above_base_mm"] = round(1000 * float(final[2] - scene["base_z"]), 2)

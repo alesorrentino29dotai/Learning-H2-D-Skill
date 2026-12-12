@@ -329,7 +329,7 @@ SHELF_HALF = (0.175, 0.40)  # depth (toward the wall), width
 SHELF_BOARD_HEIGHTS = (0.60, 1.00, 1.40)  # top of each board above the floor, m
 
 
-def _add_common_scene(spec: mujoco.MjSpec) -> None:
+def _add_common_scene(spec: mujoco.MjSpec, table_top_z: float = TABLE_TOP_Z) -> None:
     world = spec.worldbody
     spec.add_texture(
         name="grid", type=mujoco.mjtTexture.mjTEXTURE_2D, builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
@@ -358,10 +358,10 @@ def _add_common_scene(spec: mujoco.MjSpec) -> None:
     table = world.add_body(name="table", pos=[tx, ty, 0.0], mocap=True)
     table.add_geom(
         name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0, 0, TABLE_TOP_Z - TABLE_HALF[2]], size=list(TABLE_HALF),
+        pos=[0, 0, table_top_z - TABLE_HALF[2]], size=list(TABLE_HALF),
         rgba=[0.72, 0.58, 0.42, 1.0], friction=[1.0, 0.005, 0.0001],
     )
-    leg_h = (TABLE_TOP_Z - 2 * TABLE_HALF[2] - FLOOR_Z) / 2
+    leg_h = (table_top_z - 2 * TABLE_HALF[2] - FLOOR_Z) / 2
     for sx in (-1, 1):
         for sy in (-1, 1):
             table.add_geom(
@@ -370,7 +370,7 @@ def _add_common_scene(spec: mujoco.MjSpec) -> None:
                 rgba=[0.3, 0.3, 0.3, 1.0], contype=0, conaffinity=0,
             )
 
-    can = world.add_body(name="can", pos=[0.45, -0.2, TABLE_TOP_Z + CAN_HALF_HEIGHT])
+    can = world.add_body(name="can", pos=[0.45, -0.2, table_top_z + CAN_HALF_HEIGHT])
     can.add_freejoint(name="can_free")
     can.add_geom(
         name="can", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[CAN_RADIUS, CAN_HALF_HEIGHT, 0], mass=0.08,
@@ -378,7 +378,7 @@ def _add_common_scene(spec: mujoco.MjSpec) -> None:
         solref=GRASP_SOLREF, solimp=GRASP_SOLIMP, contype=_CAN_BITS, conaffinity=_CAN_BITS,
     )
 
-    target = world.add_body(name="target", pos=[0.45, 0.0, TABLE_TOP_Z + 0.001], mocap=True)
+    target = world.add_body(name="target", pos=[0.45, 0.0, table_top_z + 0.001], mocap=True)
     target.add_geom(
         name="target", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[TARGET_RADIUS, 0.001, 0],
         rgba=[0.1, 0.7, 0.2, 1.0], contype=0, conaffinity=0,
@@ -457,7 +457,8 @@ def _add_teleop_targets(spec: mujoco.MjSpec) -> None:
 SCENES = ("tabletop", "room")
 
 
-def build_spec(scene: str = "tabletop", teleop_targets: bool = False, hands: str = "dex3") -> mujoco.MjSpec:
+def build_spec(scene: str = "tabletop", teleop_targets: bool = False, hands: str = "dex3",
+               table_top_z: float = TABLE_TOP_Z) -> mujoco.MjSpec:
     if scene not in SCENES:
         raise ValueError(f"unknown scene {scene!r}, expected one of {SCENES}")
     if hands not in HANDS:
@@ -473,7 +474,7 @@ def build_spec(scene: str = "tabletop", teleop_targets: bool = False, hands: str
     spec.visual.global_.offwidth = 1280
     spec.visual.global_.offheight = 960
     _add_robot_extras(spec, hands)
-    _add_common_scene(spec)
+    _add_common_scene(spec, table_top_z)
     if scene == "room":
         _add_room(spec)
     _mark_scene_geoms(spec)

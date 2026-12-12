@@ -42,16 +42,19 @@ from h2d_skill.sim.lowcmd_mujoco import MujocoRobot
 URDF = Path(__file__).parent / "build" / "h2d_dex5" / "h2d_dex5.urdf"
 MAX_TIME = 20.0  # s
 RACK = {
-    # Rack closer to the robot than in record_reference.py: the right arm holds the turned
-    # pinch (dex5.PINCH_ROLL) over every hole within 0.5 mm at the caps' height; at 0.45 m the
-    # last two columns, at the edge of its reach, came 2..3 mm off and the thumb grazed tubes.
-    "position": (0.42, -0.05), "pick": (2, 6), "place": (2, 2), "tube": "sst_13x100",
+    # Table 8 cm lower than the other scenes' (model.TABLE_TOP_Z) and the rack closer to the
+    # robot: the turned pinch (dex5.PINCH_ROLL) must be held until the tube's bottom is above
+    # the other caps, 12 cm up. At 0.92 m that is out of the wrist's yaw range (29 mm and
+    # 10 degrees off, the tube tilted with the hand and grazed a neighbour); at 0.84 m, rack at
+    # x = 0.40, at most 5 mm and 1.7 degrees, at the top. Lower, the rack's corners go off.
+    "table_z": 0.84,
+    "position": (0.40, -0.05), "pick": (2, 6), "place": (2, 2), "tube": "sst_13x100",
     # Pinch point from the tube's bottom: the middle of the cap (13x100: 96..111 mm).
     "grasp_offset": (0.0, 0.0, 0.1035), "grasp": "pinch",
     # from above, 5 cm: higher the turned hand is out of the arm's reach and comes down off its path
     "approach": (0.0, 0.0, 0.05),
     "lift": 0.13,  # tube's bottom above the other tubes' caps (114 mm) before it is carried
-    "camera": {"lookat": [0.41, -0.06, 0.98], "distance": 0.55, "azimuth": 150.0, "elevation": -30.0, "fovy": 45.0},
+    "camera": {"lookat": [0.39, -0.06, 0.90], "distance": 0.55, "azimuth": 150.0, "elevation": -30.0, "fovy": 45.0},
 }
 MAX_TIME_RACK = 40.0  # s
 
@@ -69,7 +72,7 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
     import warnings
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
-    rack_pos = np.array([*RACK["position"], M.TABLE_TOP_Z])
+    rack_pos = np.array([*RACK["position"], RACK["table_z"]])
     free = {(rc[0] + dr, rc[1] + dc) for rc in (pick, hole_rc) for dc, dr in ((0, 0), *dex5.PINCH_FREE)}
     layout = {(r, c): ("k2edta_13x75" if c < 5 else "sst_13x100")
               for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
@@ -83,14 +86,15 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
     placed.append((L.tube(spec, "tube_target", volume), rack_pos + [pick[0], pick[1], L.RACK_D13.plate]))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        spec_m = M.build_spec("tabletop", hands="dex5")
+        spec_m = M.build_spec("tabletop", hands="dex5", table_top_z=RACK["table_z"])
         for obj, pos in placed:
             L.add_mujoco(spec_m, obj, pos)
         m = spec_m.compile()
     place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
              # held from above the tube swings in the pinch and lets the holes guide it: it is
              # held down through both plates, to 7 mm above the base
-             "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007), "tube_diameter": spec.outer_diameter}
+             "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007), "tube_diameter": spec.outer_diameter,
+             "base_z": float(rack_pos[2] + L.RACK_D13.plate)}
     return m, "tube_target", placed, place, [f"tube_{r}_{c}" for r, c in layout]
 
 
@@ -115,6 +119,7 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
         d.qpos[can_q:can_q + 3] = (3.0, 3.0, 0.5)
     d.qpos[obj_q:obj_q + 2] += offset
     mujoco.mj_forward(m, d)
+    table_z = RACK["table_z"] if kind == "rack" else M.TABLE_TOP_Z
     config = M.lowcmd_config(SIDE, cfg_obj["grasp"])
     robot = MujocoRobot(m, d, config, body, tuple(others))
     extra = {"approach": RACK["approach"], "lift": RACK["lift"], "in_hole": True} if kind == "rack" else {}
@@ -142,17 +147,17 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     if place:
         bottom = d.qpos[obj_q:obj_q + 3]
         result["hole_error_mm"] = round(1000 * float(np.linalg.norm(bottom[:2] - place["hole"])), 2)
-        result["bottom_above_base_mm"] = round(1000 * float(bottom[2] - M.TABLE_TOP_Z - L.RACK_D13.plate), 2)
+        result["bottom_above_base_mm"] = round(1000 * float(bottom[2] - place["base_z"]), 2)
         axis = d.xmat[m.body(body).id].reshape(3, 3)[:, 2]
-        result.update(L.seated(bottom, axis, place["hole"], M.TABLE_TOP_Z + L.RACK_D13.plate, place["tube_diameter"]))
+        result.update(L.seated(bottom, axis, place["hole"], place["base_z"], place["tube_diameter"]))
         result["inserts"] = getattr(controller, "inserts", 0)
         result["touched_others"] = {k: round(v, 2) for k, v in robot.collisions.items()}
         result["first_touch_s"] = min(robot.collision_t.values(), default=None)
     scene = {
-        "table": {"center": [*M.TABLE_CENTER_XY, M.TABLE_TOP_Z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
+        "table": {"center": [*M.TABLE_CENTER_XY, table_z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
         "floor_z": M.FLOOR_Z, "camera": {**cfg_obj["camera"], "position": camera_position(cfg_obj["camera"])},
         "target": body, "pet_ior": L.PET_IOR, "kind": kind, "grasp_offset": list(grasp_offset(kind)),
-        "place": place, "base_z": M.TABLE_TOP_Z + L.RACK_D13.plate, **extra,
+        "place": place, "base_z": table_z + L.RACK_D13.plate, **extra,
         "others": list(others),  # tubes that must not be touched
         "object_start": [round(float(v), 6) for v in poses[0]] if poses else None,
     }
