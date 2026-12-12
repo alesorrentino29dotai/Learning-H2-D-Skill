@@ -12,7 +12,9 @@ Isaac side of the low-level commands:
 - the tactile force per finger is the normal force of PhysX's contact report between the
   hand's links and the object (as check_tactile.py), mean over the control period: a single
   step's report is mostly zero impulses with spikes while the hand moves.
-Scene `rack`: takes the tube out of its hole and puts it into another (grasp_mujoco.py).
+Scene `rack`: takes the tube out of its hole and puts it into another (grasp_mujoco.py),
+with the scene's approach, lift and grasp; contacts of the hand or the tube with any other
+tube are recorded (`touched_others`: largest normal force, N), as in MuJoCo.
 Writes `frames.npz` (RTX, the camera of the MuJoCo video) and `log.json`; prints RESULT.
 """
 
@@ -70,6 +72,14 @@ if "can" in scene:
 else:
     lab.objects(scene["objects"])
 target_path = f"/World/Lab/{scene['target']}"
+# Torsional friction of the fingertip pads on the cap: PhysX contacts are points and a tube
+# held between two tips swung about the pinch axis for 10 s and more; MuJoCo has it (condim 4,
+# 0.02 m on the hand). A 5 mm pad, MEASURE.
+TORSION_PATCH = 0.005
+for prim in stage.GetPrimAtPath(target_path).GetChildren() if stage.GetPrimAtPath(target_path) else ():
+    if prim.GetName().endswith("_cap") and prim.HasAPI(UsdPhysics.CollisionAPI):
+        PhysxSchema.PhysxCollisionAPI.Apply(prim).CreateMinTorsionalPatchRadiusAttr(TORSION_PATCH)
+        PhysxSchema.PhysxCollisionAPI.Apply(prim).CreateTorsionalPatchRadiusAttr(TORSION_PATCH)
 if offset.any():  # move the object, without telling the controller
     xform = UsdGeom.XformCommonAPI(stage.GetPrimAtPath(target_path))
     translate = xform.GetXformVectors(0)[0]
@@ -96,12 +106,26 @@ picked = RigidPrim(target_path)
 rgb = lab.camera("reference", scene["camera"], 640, 480)
 touch: dict[int, float] = {}  # impulse per finger, summed over the control period
 other = {"impulse": 0.0}  # object against anything but the hand (rack, table): for the log
+others = {f"/World/Lab/{n}": n for n in scene.get("others", [])}
+touched: dict[str, float] = {}  # "mover/other tube" -> largest normal force, N
+touched_t: dict[str, float] = {}
+clock = {"t": 0.0}
 PhysxSchema.PhysxContactReportAPI.Apply(stage.GetPrimAtPath(target_path)).CreateThresholdAttr(0.0)
 
 
 def on_report(headers, points, *_):
     for header in headers:
         a0, a1 = str(PhysicsSchemaTools.intToSdfPath(header.actor0)), str(PhysicsSchemaTools.intToSdfPath(header.actor1))
+        if a0 in others or a1 in others:  # the hand or the tube against another tube
+            tube, mover = (a0, a1) if a0 in others else (a1, a0)
+            if mover == target_path or mover in finger_of_path:
+                force = sum(abs(float(np.array(points[k].impulse, dtype=float) @ np.array(points[k].normal, dtype=float)))
+                            for k in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data)) / DT
+                if force > 0.0:  # PhysX also reports pairs within the contact offset, with no force
+                    key = f"{mover.rsplit('/', 1)[-1]}/{others[tube]}"
+                    touched[key] = max(touched.get(key, 0.0), force)
+                    touched_t.setdefault(key, round(clock["t"], 3))
+            continue
         hand = a0 if a1 == target_path else a1 if a0 == target_path else None
         if hand is not None and hand not in finger_of_path:
             for k in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data):
@@ -131,7 +155,8 @@ for n, v in held.items():
 kp0, kd0 = (np.asarray(g.numpy()).reshape(-1) for g in robot.get_dof_gains())
 print("GAINS before", {n: (round(float(kp0[index[n]]), 3), round(float(kd0[index[n]]), 3))
                        for n in (config["arm"][0], config["arm"][5], config["hand_driven"][5])}, flush=True)
-controller = GraspController(urdf, config, scene["grasp_offset"], place=place, in_hole=scene["kind"] == "rack")
+extra = {k: scene[k] for k in ("approach", "lift", "in_hole") if k in scene}
+controller = GraspController(urdf, config, scene["grasp_offset"], place=place, **extra)
 gains = None
 efforts = np.zeros(len(dofs))
 frames, poses = [], []
@@ -162,6 +187,7 @@ while not controller.finished and t < MAX_TIME:
         robot.set_dof_efforts(efforts.reshape(1, -1))
         SimulationManager.step()
     t += SUBSTEPS * DT
+    clock["t"] = t
     rep.orchestrator.step(rt_subframes=2, pause_timeline=True, delta_time=0.0)
     image = np.asarray(rgb.get_data())
     if image.size:
@@ -183,6 +209,9 @@ if place:
     axis = [2 * (qx * qz + qw * qy), 2 * (qy * qz - qw * qx), 1 - 2 * (qx * qx + qy * qy)]
     result.update(L.seated(final[:3], axis, place["hole"], scene["base_z"], place["tube_diameter"]))
     result["inserts"] = getattr(controller, "inserts", 0)
+    result["touched_others"] = {k: round(v, 2) for k, v in touched.items()}
+    result["first_touch_s"] = min(touched_t.values(), default=None)
+    result["touch_t"] = touched_t
 np.savez_compressed(out / "frames.npz", frames=np.stack(frames) if frames else np.zeros((0, 480, 640, 3), np.uint8))
 (out / "log.json").write_text(json.dumps({"result": result, "log": controller.log}))
 print("RESULT " + json.dumps(result), flush=True)

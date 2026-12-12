@@ -221,8 +221,29 @@ up to about 2 degrees and its bottom sits up to 1.5 mm from the centre; the earl
 | Axis in the hole / lean | 0.5 mm (the play) / 0.0-1.7 degrees |
 | Failed | (2,2) -> (4,9): the corner hole, wrist at its limit, 4 inserts, nothing touched |
 
-Video: `docs/media/rack_pinch_mujoco.mp4` (tube (2,8) to hole (1,2)). Isaac Sim does not
-run this scene yet (`grasp_isaac.py` does not pass the approach from above and the lift).
+Video: `docs/media/rack_pinch_mujoco.mp4` (tube (2,8) to hole (1,2)).
+
+**Isaac Sim** (`grasp_mujoco.py <out> rack r,c r,c` writes the scene.json, with approach,
+lift and the tubes not to touch; `grasp_isaac.py` records their contacts from PhysX's report).
+What it needed, and what it tells:
+- the grip holds at 6 N all along without any no-slip pass: MuJoCo's creep was MuJoCo's;
+- PhysX contacts are points, with no torsional friction: the tube swung about the pinch axis
+  for 10 s and more while carried and jammed. `TORSION_PATCH` = 5 mm on the cap (a fingertip
+  pad) damps it. Chosen, not measured (MEASURE), as are the cap's friction (0.9), the hand's
+  kp 8 and MuJoCo's torsional 0.02 m on the hand, probably too much;
+- the arm overshot by 4 mm at the end of the descent and the thumb hit a tube: the last
+  centimetre is now slow; where the arm cannot hold both, the IK keeps the position
+  (rotation weight 0.3: the tube follows the pinch point, not the hand's turn).
+
+| Run (2026-12-12), Isaac Sim 6.0.1, 4 pairs | Result |
+|---|---|
+| In the hole, upright within 2.4 degrees, axis 0.43-0.45 mm | 4 / 4, 20-24 s, 1-3 inserts |
+| Hand against other tubes | never |
+| Tube against other tubes | 4 / 4, 0.06-0.29 N, always the diagonal neighbour (+1 row, +1 column) at 6.5 s, coming out of its hole |
+| Same pairs in MuJoCo | 4 / 4, nothing touched; 18 / 18 random pairs clean |
+
+The two simulators agree on everything but that graze, and on parameters that are ours:
+to be checked by a sensitivity run (torsion, friction, hand gains) and then on the Dex5.
 
 ## pi0.5 zero-shot on the same task
 

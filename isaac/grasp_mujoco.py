@@ -152,7 +152,8 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
         "table": {"center": [*M.TABLE_CENTER_XY, M.TABLE_TOP_Z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
         "floor_z": M.FLOOR_Z, "camera": {**cfg_obj["camera"], "position": camera_position(cfg_obj["camera"])},
         "target": body, "pet_ior": L.PET_IOR, "kind": kind, "grasp_offset": list(grasp_offset(kind)),
-        "place": place, "base_z": M.TABLE_TOP_Z + L.RACK_D13.plate,
+        "place": place, "base_z": M.TABLE_TOP_Z + L.RACK_D13.plate, **extra,
+        "others": list(others),  # tubes that must not be touched
         "object_start": [round(float(v), 6) for v in poses[0]] if poses else None,
     }
     if kind == "can":
@@ -162,9 +163,9 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     return result, controller.log, frames, scene, config
 
 
-def main(out: Path, kind: str) -> None:
+def main(out: Path, kind: str, pick=None, hole=None) -> None:
     out.mkdir(parents=True, exist_ok=True)
-    result, log, frames, scene, config = run(kind)
+    result, log, frames, scene, config = run(kind, pick=pick, hole=hole)
     (out / "scene.json").write_text(json.dumps({"scene": scene, "config": config}))
     (out / "log.json").write_text(json.dumps({"result": result, "log": log}))
     iio.imwrite(out / "mujoco.mp4", np.stack(frames), fps=C.FPS, codec="libx264")
@@ -172,4 +173,6 @@ def main(out: Path, kind: str) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1] if len(sys.argv) > 1 else "isaac/build/grasp_tube"), sys.argv[2] if len(sys.argv) > 2 else "tube")
+    cell = [tuple(int(v) for v in a.split(",")) for a in sys.argv[3:5]]  # rack: pick and hole, "row,col"
+    main(Path(sys.argv[1] if len(sys.argv) > 1 else "isaac/build/grasp_tube"), sys.argv[2] if len(sys.argv) > 2 else "tube",
+         *cell)

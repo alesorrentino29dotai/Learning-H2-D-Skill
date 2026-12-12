@@ -119,6 +119,9 @@ class GraspController:
         # pinch point, more gently (`hole_gain`).
         self.from_above = self.hand_rot is not None
         self.hole_gain = HOLE_GAIN / 3 if self.from_above else HOLE_GAIN
+        # where the arm cannot hold both (the turned pinch high above the rack), keep the
+        # position: the hanging tube follows the pinch point, not the hand's turn
+        self.rot_weight = 0.3 if self.from_above else 1.0
         self.pinch_axis = np.array(config.get("pinch_axis", (0.0, 0.0, 0.0)))
         self.kin = UrdfModel(urdf)
         self.cfg = config
@@ -150,8 +153,9 @@ class GraspController:
         hi = np.array([self.kin.joints[n].limit[1] for n in self.arm])
         for _ in range(iters):
             p, rot = self.site(q)
-            err = np.concatenate([pos - p, rotation_error(self.rot, rot)])
-            jac = self.kin.jacobian(q, self.site_link, self.site_point, self.arm)
+            w = self.rot_weight
+            err = np.concatenate([pos - p, w * rotation_error(self.rot, rot)])
+            jac = self.kin.jacobian(q, self.site_link, self.site_point, self.arm) * np.repeat([1.0, w], 3)[:, None]
             pinv = jac.T @ np.linalg.inv(jac @ jac.T + 0.03**2 * np.eye(6))
             qa = np.array([q[n] for n in self.arm])
             step = pinv @ err + (np.eye(7) - pinv @ jac) @ (0.05 * (0.0 - qa))
@@ -161,8 +165,11 @@ class GraspController:
 
     def _waypoints(self, obj: np.ndarray) -> list[tuple[np.ndarray, float]]:
         grasp = obj[:3] + self.grasp_offset
-        return [(np.array([0.28, -0.20, 1.12]), SPEED), (grasp + self.approach + [0, 0, 0.05], SPEED),
-                (grasp + self.approach, SPEED_NEAR), (grasp, SPEED_NEAR)]
+        points = [(np.array([0.28, -0.20, 1.12]), SPEED), (grasp + self.approach + [0, 0, 0.05], SPEED),
+                  (grasp + self.approach, SPEED_NEAR), (grasp, SPEED_NEAR)]
+        if self.from_above:  # the last centimetre slowly: the arm overshot by 4 mm in Isaac and the thumb hit a tube
+            points[-1:] = [(grasp + [0, 0, 0.01], SPEED_NEAR), (grasp, SPEED_NEAR / 4)]
+        return points
 
     # --- control ---------------------------------------------------------------------------
     def step(self, obs: Observation) -> dict[str, MotorCmd]:
@@ -233,7 +240,7 @@ class GraspController:
             self.correction = np.zeros(3)
             return
         # The waypoints follow the object's measured pose every period.
-        if self.waypoint == 3 and self._touching(obs):
+        if self.waypoint == len(self._waypoints(obs.object_pose)) - 1 and self._touching(obs):
             self._start_closing(obs)
             return
         if self.hand_rot is not None and not self._turn() and self.waypoint >= 2:
