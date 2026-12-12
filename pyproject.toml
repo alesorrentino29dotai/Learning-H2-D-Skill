@@ -16,6 +16,8 @@ dependencies = [
 lerobot = ["lerobot[pi,dataset,training,peft]>=0.7"]
 # To run Unitree's navigation skill (unitree_robotskills) on the simulation.
 robotskills = ["mcp>=1.2,<2", "opencv-python-headless>=4.5", "pyzmq>=22", "psutil>=5.8", "PyYAML>=6", "pillow>=10", "av>=12"]
+# Client of an openpi policy server (pi0.5): isaac/pi05_mujoco.py.
+pi = ["websockets>=12", "msgpack>=1"]
 dev = ["pytest>=8"]
 
 [build-system]

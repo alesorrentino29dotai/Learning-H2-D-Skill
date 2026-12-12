@@ -75,13 +75,15 @@ def test_closed_loop_grasp_follows_the_object(urdf, kind, offset):
     assert max(e["site_error_mm"] for e in log if e["phase"] == "hold") < 5.0
 
 
-@pytest.mark.parametrize(("pick", "hole"), [((0, 6), (0, 2)), ((0, 8), (0, 6)), ((0, 6), (0, 6))])
-def test_tube_from_one_rack_hole_into_another(urdf, pick, hole):
-    """13x100 tube taken out of its hole and put into another (or back into its own): it ends
-    upright, on the rack's base, centred in the hole within 1 mm."""
+@pytest.mark.parametrize(("pick", "hole", "seed"), [((2, 7), (2, 3), 7), ((1, 6), (1, 2), 7)])
+def test_tube_from_one_rack_hole_into_another(urdf, pick, hole, seed):
+    """13x100 tube pinched from above out of a rack full of tubes and put into another hole:
+    it ends upright, on the rack's base, centred in the hole within 1 mm, and neither the hand
+    nor the tube touched any other tube."""
     import grasp_mujoco
 
-    result, _, _, _, _ = grasp_mujoco.run("rack", render=False, urdf=urdf, pick=pick, hole=hole)
-    assert result["phase"] == "done"
+    result, _, _, _, _ = grasp_mujoco.run("rack", render=False, urdf=urdf, pick=pick, hole=hole, seed=seed)
+    assert result["phase"] == "done", result
     assert result["in_hole"], result
     assert result["upright"] > 0.99
+    assert result["touched_others"] == {}, result["touched_others"]

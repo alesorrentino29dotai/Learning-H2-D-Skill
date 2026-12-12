@@ -17,7 +17,6 @@ The right-hand URDF gives a torque limit of 0 for fingers 2-5: the left hand's 0
 
 from __future__ import annotations
 
-import math
 import warnings
 from dataclasses import dataclass
 from functools import lru_cache
@@ -282,3 +281,31 @@ def open_hand(side: str, grasp: str = "power") -> dict[str, float]:
 
 def closed_hand(side: str, grasp: str = "power") -> dict[str, float]:
     return posture(side, **GRASPS[grasp])
+
+
+# Precision pinch of a tube's cap between the thumb and index tips, the hand over the tube
+# with its palm down; middle, ring and little fingers stay straight, flat above the tubes
+# around it. Found by a sweep of thumb / index postures and hand headings against a D13 rack
+# full of 13x100 tubes (isaac/README.md): with the fingers along the rack's columns it needs 8
+# holes free around the tube (PINCH_FREE), with 2 mm of clearance. Right hand only.
+PINCH = {"thumb": (0.68, 0.3, 0.8, 0.6), "index": (0.8, 0.9)}  # closed: the tips meet
+PINCH_FROM = {"thumb": (0.68, 0.3, 0.0, 0.0), "index": (0.2, 0.0)}  # closure 0 of the path
+PINCH_OPEN = 0.56  # closure of the open hand: 22 mm between the tips
+PINCH_DIGITS = 2  # thumb against the index (2) or the index and middle (3)
+PINCH_POINT = (0.0234, 0.1123, 0.0468)  # between the tips when 15.5 mm apart (Hemogard cap), base frame
+PINCH_AXIS = (-0.84, 0.54, -0.01)  # from the thumb's tip to the index's, base frame
+# Holes that must be free, as (column, row) from the tube's, fingers toward +column.
+PINCH_FREE = ((-2, 0), (-2, 1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0))
+
+
+def pinch_hand(side: str, closure: float) -> dict[str, float]:
+    """Joint targets along the pinch's path: 0 thumb and index stretched, 1 tips together."""
+    if side != "right":
+        raise ValueError("the pinch is defined for the right hand")
+    a = posture(side, thumb=PINCH_FROM["thumb"], flex=PINCH_FROM["index"])
+    b = posture(side, thumb=PINCH["thumb"], flex=PINCH["index"])
+    out = {}
+    for n in a:
+        digit = int(n.rsplit("_", 1)[-1][0])
+        out[n] = 0.0 if digit > PINCH_DIGITS else a[n] + closure * (b[n] - a[n])
+    return out

@@ -60,11 +60,18 @@ INSERT_SPEED = 0.015  # [m/s]
 STUCK = 0.004  # [m] hand gone down this much more than the tube: the tube is caught on the plate
 BACK_UP = 0.006  # [m]
 MAX_INSERTS = 4
+ENTERED = 0.003  # [m] tube bottom below the top plate's top: it is in the hole
 RETREAT = 0.06  # [m] hand back along the approach direction, then up, after letting go
 MAX_ATTEMPTS = 2
 DROP = 0.02  # [m] object behind the hand while lifting: it slipped out
 UNSTICK = 0.05  # [m] of the lift with the object kept upright, where it stood before closing
 UNSTICK_SPEED = 0.03  # [m/s]
+LOST_TICKS = 5  # control periods with no gripping finger touching while holding: the object is lost
+PINCH_HOLE_TOL = 0.0008  # [m] HOLE_TOL held from above: the hanging tube swings more than 0.3 mm, and once
+# its bottom is in the hole the hand turns it upright (_insert)
+HOLD_N = 1.5  # [N] a gripping finger (`grip`) pressing less than this closes further, while holding
+REGRIP_RATE = 0.05  # [closure / s] of that
+TURN_SPEED = np.radians(60)  # [rad/s] of the hand toward `hand_rot`, on the way to the object
 FINGERS = {1: "thumb", 2: "index", 3: "middle", 4: "ring", 5: "little"}
 
 
@@ -93,14 +100,26 @@ class Observation:
 
 class GraspController:
     def __init__(self, urdf: str, config: dict, grasp_offset=(0.0, 0.0, 0.0), approach=(0.0, -0.12, 0.0),
-                 place: dict | None = None, in_hole: bool = False):
+                 place: dict | None = None, in_hole: bool = False, lift: float = LIFT):
         """`config`: see model.lowcmd_config. `grasp_offset`: grasp point from the object's
         origin, world frame. `approach`: the hand comes from this side of the object.
         `place`: after lifting it, put the object (a tube: origin at its bottom) into a rack
         hole: {"hole": [x, y] of its centre, "top_z": top of the rack's top plate,
         "release_z": tube bottom height at which to let go} (world frame). `in_hole`: the
-        object stands in a rack hole: pulled out slowly, upright and centred (UNSTICK)."""
-        self.place, self.in_hole = place, in_hole
+        object stands in a rack hole: pulled out slowly, upright and centred (UNSTICK).
+        `lift`: how high the object goes before being carried.
+        With `hand_rot` in `config` the hand turns to that orientation on its way to the object
+        (the pinch, from above); with `grip`, those fingers must all touch to hold it."""
+        self.place, self.in_hole, self.lift = place, in_hole, lift
+        self.hand_rot = np.array(config["hand_rot"]) if config.get("hand_rot") else None
+        self.grip = config.get("grip")
+        self.lost, self.give_up = 0, False
+        # Held from above between two fingertips, a tube hangs from them like a pendulum: it
+        # is kept vertical by gravity, not by turning the hand, and it is moved by moving the
+        # pinch point, more gently (`hole_gain`).
+        self.from_above = self.hand_rot is not None
+        self.hole_gain = HOLE_GAIN / 3 if self.from_above else HOLE_GAIN
+        self.pinch_axis = np.array(config.get("pinch_axis", (0.0, 0.0, 0.0)))
         self.kin = UrdfModel(urdf)
         self.cfg = config
         self.arm, self.other_arm = config["arm"], config["other_arm"]
@@ -112,7 +131,9 @@ class GraspController:
         self.fingers = {f: [j for j in self.hand if finger_of(j) == f] for f in FINGERS}
         kp = config["hand_gains"][0]
         # closure fraction beyond first contact that gives GRIP_TORQUE on the joint moving most
-        self.squeeze = {f: GRIP_TORQUE / kp / max(abs(self.closed[j] - self.open[j]) for j in js)
+        # (a finger that does not move between the two postures: no squeeze, it is never touched)
+        grip_torque = config.get("grip_torque", GRIP_TORQUE)
+        self.squeeze = {f: grip_torque / kp / max(max(abs(self.closed[j] - self.open[j]) for j in js), 1e-6)
                         for f, js in self.fingers.items()}
         self.log: list[dict] = []
         self.phase = "start"
@@ -154,8 +175,21 @@ class GraspController:
             self.attempt = 1
             self._approach(obs)
         self.t += CONTROL_DT
-        site, _ = self.site(q)
+        site, rot = self.site(q)
         getattr(self, "_" + self.phase)(obs, site)
+        if self.grip and self.phase in ("lift", "hold", "carry", "align_hole", "insert"):
+            # grip force control: a fingertip pinch loosens as the object turns in it
+            for f in self.grip:
+                if obs.touch.get(f, 0.0) < HOLD_N:
+                    self.closure[f] = min(1.0, self.closure[f] + REGRIP_RATE * CONTROL_DT)
+            # lost: stop chasing it (its pose no longer tells where the hand is), go up, give up
+            untouched = all(obs.touch.get(f, 0.0) < TOUCH_N for f in self.grip)
+            self.lost = self.lost + 1 if untouched else 0
+            if self.lost >= LOST_TICKS:
+                in_hole = (self.place and self.phase in ("insert", "align_hole")
+                           and self._bottom(obs)[2] < self.place["top_z"] - ENTERED)
+                # slipped out with its bottom already in the hole: the hole guides it down, as a release
+                self.phase, self.retreat_from, self.give_up = "retreat", self.ref.copy(), not in_hole
 
         # Arm: IK of the reference (+ integral correction) from the measured joints.
         target = self.ref + self.correction
@@ -176,6 +210,8 @@ class GraspController:
                 cmd[n] = MotorCmd(self.open[n] + c * (self.closed[n] - self.open[n]), kp=kp, kd=kd, tau=gravity[n])
         self.log.append({"t": round(self.t, 4), "phase": self.phase, "attempt": self.attempt,
                          "site_error_mm": round(1000 * float(np.linalg.norm(site - self.ref)), 2),
+                         "site": [round(float(v), 5) for v in site],
+                         "rot_error_deg": round(float(np.degrees(np.linalg.norm(rotation_error(self.rot, rot)))), 1),
                          "touch": {FINGERS.get(f, "palm"): round(v, 3) for f, v in obs.touch.items()},
                          "closure": {FINGERS[f]: round(c, 3) for f, c in self.closure.items()}})
         return cmd
@@ -200,11 +236,22 @@ class GraspController:
         if self.waypoint == 3 and self._touching(obs):
             self._start_closing(obs)
             return
+        if self.hand_rot is not None and not self._turn() and self.waypoint >= 2:
+            return  # not over the object before the hand has turned
         goal, speed = self._waypoints(obs.object_pose)[self.waypoint]
         if self._move(goal, speed):
             self.waypoint += 1
             if self.waypoint == len(self._waypoints(obs.object_pose)):
                 self.phase, self.t_phase = "align", self.t
+
+    def _turn(self) -> bool:
+        """Turns the orientation reference toward `hand_rot`; True once there."""
+        err = rotation_error(self.hand_rot, self.rot)
+        angle = float(np.linalg.norm(err))
+        if angle < 1e-4:
+            return True
+        self.rot = axis_angle(err / angle, min(angle, TURN_SPEED * CONTROL_DT)) @ self.rot
+        return False
 
     def _touching(self, obs: Observation) -> bool:
         return any(v > TOUCH_N for v in obs.touch.values())
@@ -213,6 +260,7 @@ class GraspController:
         self.phase, self.t_phase = "close", self.t
         if obs is not None:
             self.start_xy = np.asarray(obs.object_pose[:2], dtype=float).copy()
+            self.start_cap = self._held_point(obs)[:2].copy()
         self.contact_at: dict[int, float] = {}
 
     def _align(self, obs: Observation, site: np.ndarray) -> None:
@@ -230,7 +278,11 @@ class GraspController:
         self.correction = np.clip(self.correction + 0.3 * error, -0.01, 0.01)
 
     def _close(self, obs: Observation, site: np.ndarray) -> None:
-        if self.in_hole:
+        if self.in_hole and self.from_above:
+            # Fingertips landing one before the other push the cap aside, the tube tilting in
+            # its hole: the hand follows the cap, so that it stays where it stood.
+            self.ref[:2] += HOLE_GAIN * (self.start_cap - self._held_point(obs)[:2])
+        if self.in_hole and not self.from_above:
             # The closing fingers pull the object to where they hold it in the hand; held by
             # its hole, it is pushed against the hole's wall instead. The hand moves so that
             # the object stays where it stood: the hand comes to the object.
@@ -250,7 +302,8 @@ class GraspController:
             return
         fingers = [f for f in FINGERS if f != 1 and f in self.contact_at]
         opposed = 1 in self.contact_at or obs.touch.get(0, 0.0) > TOUCH_N  # thumb or palm
-        if opposed and len(fingers) >= 2:
+        held = all(f in self.contact_at for f in self.grip) if self.grip else opposed and len(fingers) >= 2
+        if held:
             self.grasped_at = self.ref.copy()
             self.object_at = obs.object_pose[:3].copy()
             self.phase = "lift"
@@ -289,10 +342,11 @@ class GraspController:
         # two plates.
         speed = SPEED_NEAR
         if self.in_hole and obs.object_pose[2] - self.object_at[2] < UNSTICK:
-            self.ref[:2] += HOLE_GAIN * (self.start_xy - np.asarray(obs.object_pose[:2], dtype=float))
-            self._straighten(obs, TILT_GAIN)
+            if not self.from_above:
+                self.ref[:2] += HOLE_GAIN * (self.start_xy - np.asarray(obs.object_pose[:2], dtype=float))
+                self._straighten(obs, TILT_GAIN)
             speed = UNSTICK_SPEED
-        if self._move(np.array([self.ref[0], self.ref[1], self.grasped_at[2] + LIFT]), speed):
+        if self._move(np.array([self.ref[0], self.ref[1], self.grasped_at[2] + self.lift]), speed):
             self.phase, self.t_phase = "hold", self.t
 
     def _hold(self, obs: Observation, site: np.ndarray) -> None:
@@ -306,6 +360,11 @@ class GraspController:
     def _bottom(self, obs: Observation) -> np.ndarray:
         return np.asarray(obs.object_pose[:3], dtype=float)
 
+    def _held_point(self, obs: Observation) -> np.ndarray:
+        """Where on the object the hand holds it (the grasp point), from its measured pose
+        (`grasp_offset` is in the world frame of the object standing upright, unturned)."""
+        return np.asarray(obs.object_pose[:3], dtype=float) + quat_matrix(obs.object_pose[3:7]) @ self.grasp_offset
+
     def _tilt(self, obs: Observation) -> np.ndarray:
         """Rotation vector from the tube's axis to vertical."""
         axis = quat_matrix(obs.object_pose[3:7])[:, 2]
@@ -315,12 +374,20 @@ class GraspController:
         """Turns the hand (about the grasp point) to bring the tube upright; returns the tilt."""
         tilt = self._tilt(obs)
         angle = float(np.linalg.norm(tilt))
-        if angle > 1e-6:
-            self.rot = axis_angle(tilt / angle, gain * np.arcsin(min(angle, 1.0))) @ self.rot
+        if self.from_above:
+            # the tube swings freely about the pinch axis: only the rest can be turned
+            axis = self.rot @ self.pinch_axis
+            axis /= np.linalg.norm(axis)
+            tilt = tilt - (tilt @ axis) * axis
+        turn = float(np.linalg.norm(tilt))
+        if turn > 1e-6:
+            self.rot = axis_angle(tilt / turn, gain * np.arcsin(min(turn, 1.0))) @ self.rot
         return angle
 
     def _carry(self, obs: Observation, site: np.ndarray) -> None:
         """Over the hole at the carrying height, then down to CLEAR above the top plate."""
+        if self.from_above:
+            self._straighten(obs, TILT_GAIN / 3)  # hanging from the pinch it tilts: straighten on the way
         offset = site - self._bottom(obs)  # where the hand holds the tube
         hole = np.array(self.place["hole"], dtype=float)
         above = np.array([*hole, self.place["top_z"] + CLEAR]) + offset
@@ -330,10 +397,11 @@ class GraspController:
             self.phase, self.t_phase, self.aligned = "align_hole", self.t, 0
 
     def _align_hole(self, obs: Observation, site: np.ndarray) -> None:
-        tilt = self._straighten(obs, TILT_GAIN)
+        tilt = self._straighten(obs, TILT_GAIN / 3 if self.from_above else TILT_GAIN)
         error = np.array(self.place["hole"]) - self._bottom(obs)[:2]
-        self.ref[:2] += HOLE_GAIN * error
-        self.aligned = self.aligned + 1 if np.linalg.norm(error) < HOLE_TOL and tilt < TILT_TOL else 0
+        self.ref[:2] += self.hole_gain * error
+        tol = PINCH_HOLE_TOL if self.from_above else HOLE_TOL
+        self.aligned = self.aligned + 1 if np.linalg.norm(error) < tol and tilt < TILT_TOL else 0
         if self.aligned >= 3 or self.t - self.t_phase > ALIGN_TIMEOUT:
             self.phase = "insert"
             self.inserts += 1
@@ -349,13 +417,24 @@ class GraspController:
         if hand_down - tube_down > STUCK:  # caught on the edge of a hole: back up, align again
             self.ref[2] += BACK_UP
             if self.inserts >= MAX_INSERTS:
-                self.phase = "failed"
+                self.phase, self.retreat_from, self.give_up = "retreat", self.ref.copy(), True
             else:
                 self.phase, self.t_phase, self.aligned = "align_hole", self.t, 0
             return
-        self._straighten(obs, 0.5 * TILT_GAIN)
-        self.ref[:2] += 0.5 * HOLE_GAIN * (np.array(self.place["hole"]) - bottom[:2])
-        self.ref[2] -= INSERT_SPEED * CONTROL_DT
+        hole = np.array(self.place["hole"])
+        if self.from_above and bottom[2] < self.place["top_z"] - ENTERED:
+            # The bottom is in the top plate's hole: it pivots there. Bringing the held point
+            # over the hole's centre turns the tube upright about it, whichever way it hangs
+            # in the pinch, before it reaches the second plate.
+            self.ref[:2] += self.hole_gain * (hole - self._held_point(obs)[:2])
+        elif self.from_above:
+            # a hanging tube swings as the hand goes down: full gain, half speed
+            self._straighten(obs, 0.5 * TILT_GAIN)
+            self.ref[:2] += self.hole_gain * (hole - bottom[:2])
+        else:
+            self._straighten(obs, 0.5 * TILT_GAIN)
+            self.ref[:2] += 0.5 * self.hole_gain * (hole - bottom[:2])
+        self.ref[2] -= INSERT_SPEED * CONTROL_DT * (0.5 if self.from_above else 1.0)
 
     def _release(self, obs: Observation, site: np.ndarray) -> None:
         rate = CONTROL_DT / CLOSE_TIME
@@ -369,7 +448,7 @@ class GraspController:
         if np.linalg.norm(self.ref[:2] - back[:2]) > 1e-6:
             self._move(back, SPEED_NEAR)
         elif self._move(back + [0, 0, 0.08], SPEED_NEAR):
-            self.phase = "done"
+            self.phase = "failed" if self.give_up else "done"
 
     def _done(self, obs: Observation, site: np.ndarray) -> None:
         pass

@@ -5,10 +5,10 @@
     uv run python isaac/grasp_mujoco.py isaac/build/grasp_rack rack   # from a rack hole to another
 
 Scenes `tube` and `can`: as record_reference.py, the object standing on the table. Scene
-`rack`: the D13 rack with tubes in its three back rows and one 13x100 SST tube in the front
-row, hole (0, 6); the hand takes it out and puts it into hole (0, 2) of the same row. The
-front row and the row behind it are otherwise empty: the Dex5 wraps a tube from the side and
-its fingers reach about 4 cm behind it, so they need that room.
+`rack`: the D13 rack full of tubes but for the 8 holes around the 13x100 SST tube to take,
+hole (2, 6), and around the hole to put it in, (2, 2), that the thumb-index pinch from
+above needs (dex5.PINCH_FREE); contacts of the hand or the tube with any other tube are
+recorded (`touched_others`).
 
 Same scenes as record_reference.py. Writes:
 - `scene.json`: the scene, for grasp_isaac.py to build the same one;
@@ -33,6 +33,7 @@ import numpy as np
 from record_reference import OBJECTS, SEED, SIDE, build, camera_position
 
 from h2d_skill.sim import constants as C
+from h2d_skill.sim import dex5
 from h2d_skill.sim import labware as L
 from h2d_skill.sim import model as M
 from h2d_skill.sim.grasp_control import GraspController
@@ -41,14 +42,14 @@ from h2d_skill.sim.lowcmd_mujoco import MujocoRobot
 URDF = Path(__file__).parent / "build" / "h2d_dex5" / "h2d_dex5.urdf"
 MAX_TIME = 20.0  # s
 RACK = {
-    # Rack closer to the robot than in record_reference.py: with the hand level, the right arm
-    # reaches the grasp point up to about x = 0.55 m.
-    "position": (0.45, -0.05), "pick": (0, 6), "place": (0, 2), "tube": "sst_13x100",
-    # Grasp point from the tube's bottom: high enough for the whole hand to stay above the
-    # rack (45 mm), and 9 / 29 mm off the tube's axis so that the tube already sits where the
-    # closed fingers hold it, against the palm (on the table they drag it there).
-    "grasp_offset": (0.009, 0.029, 0.102), "grasp": "tube",
-    "camera": {"lookat": [0.44, -0.09, 1.0], "distance": 0.6, "azimuth": 150.0, "elevation": -20.0, "fovy": 45.0},
+    # Rack closer to the robot than in record_reference.py: the right arm reaches the pinch,
+    # palm down with the fingers toward +x, from about x = 0.40 to 0.50 m.
+    "position": (0.45, -0.05), "pick": (2, 6), "place": (2, 2), "tube": "sst_13x100",
+    # Pinch point from the tube's bottom: the middle of the cap (13x100: 96..111 mm).
+    "grasp_offset": (0.0, 0.0, 0.1035), "grasp": "pinch",
+    "approach": (0.0, 0.0, 0.08),  # from above
+    "lift": 0.13,  # tube's bottom above the other tubes' caps (114 mm) before it is carried
+    "camera": {"lookat": [0.44, -0.06, 0.98], "distance": 0.55, "azimuth": 150.0, "elevation": -30.0, "fovy": 45.0},
 }
 MAX_TIME_RACK = 40.0  # s
 
@@ -67,7 +68,9 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
     rack_pos = np.array([*RACK["position"], M.TABLE_TOP_Z])
-    layout = {rc: kind for rc, kind in L.demo_layout().items() if rc[0] >= 3}
+    free = {(rc[0] + dr, rc[1] + dc) for rc in (pick, hole_rc) for dc, dr in ((0, 0), *dex5.PINCH_FREE)}
+    layout = {(r, c): ("k2edta_13x75" if c < 5 else "sst_13x100")
+              for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
     rack, tubes = L.rack_with_tubes(layout, seed=seed)
     spec = L.TUBES[RACK["tube"]]
     volume = spec.draw_volume * np.random.default_rng(seed + 3).uniform(*L.FILL_RANGE)
@@ -83,9 +86,10 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
             L.add_mujoco(spec_m, obj, pos)
         m = spec_m.compile()
     place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
-             # bottom 6 mm into the top plate's hole: from there the hole guides the falling tube
-             "release_z": float(rack_pos[2] + L.RACK_D13.size[2] - 0.006)}
-    return m, "tube_target", placed, place
+             # held from above the tube swings in the pinch and lets the holes guide it: it is
+             # held down through both plates, to 7 mm above the base
+             "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007)}
+    return m, "tube_target", placed, place, [f"tube_{r}_{c}" for r, c in layout]
 
 
 def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path = URDF,
@@ -95,9 +99,9 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     `rack`: `pick` / `hole` (row, col), `seed` of the liquid volumes."""
     if kind == "rack":
         cfg_obj = RACK
-        m, body, placed, place = build_rack(pick, hole, seed)
+        m, body, placed, place, others = build_rack(pick, hole, seed)
     else:
-        cfg_obj, place = OBJECTS[kind], None
+        cfg_obj, place, others = OBJECTS[kind], None, []
         m, body, placed = build(kind)
     m.vis.global_.fovy = cfg_obj["camera"]["fovy"]
     d = mujoco.MjData(m)
@@ -110,8 +114,9 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     d.qpos[obj_q:obj_q + 2] += offset
     mujoco.mj_forward(m, d)
     config = M.lowcmd_config(SIDE, cfg_obj["grasp"])
-    robot = MujocoRobot(m, d, config, body)
-    controller = GraspController(str(urdf), config, grasp_offset(kind), place=place, in_hole=kind == "rack")
+    robot = MujocoRobot(m, d, config, body, tuple(others))
+    extra = {"approach": RACK["approach"], "lift": RACK["lift"], "in_hole": True} if kind == "rack" else {}
+    controller = GraspController(str(urdf), config, grasp_offset(kind), place=place, **extra)
     substeps = round(1.0 / (C.FPS * M.TIMESTEP))
     renderer = mujoco.Renderer(m, 480, 640) if render else None
     view = mujoco.MjvCamera()
@@ -138,6 +143,8 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
         result["bottom_above_base_mm"] = round(1000 * float(bottom[2] - M.TABLE_TOP_Z - L.RACK_D13.plate), 2)
         result["in_hole"] = result["hole_error_mm"] < 1.0 and result["bottom_above_base_mm"] < 5.0
         result["inserts"] = getattr(controller, "inserts", 0)
+        result["touched_others"] = {k: round(v, 2) for k, v in robot.collisions.items()}
+        result["first_touch_s"] = min(robot.collision_t.values(), default=None)
     scene = {
         "table": {"center": [*M.TABLE_CENTER_XY, M.TABLE_TOP_Z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
         "floor_z": M.FLOOR_Z, "camera": {**cfg_obj["camera"], "position": camera_position(cfg_obj["camera"])},

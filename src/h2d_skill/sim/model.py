@@ -506,8 +506,23 @@ def lowcmd_config(side: str = "right", grasp: str = "tube") -> dict:
 
     other = "left" if side == "right" else "right"
     lay = dex5.layout(side)
-    point = dex5.TUBE_GRASP_POINT if grasp == "tube" else dex5.GRASP_POINT
     gains = {f"{s}_{suffix}": list(g) for s in (side, other) for suffix, g in _ARM_GAINS.items()}
+    if grasp == "pinch":
+        return {
+            "side": side, "arm": C.arm_joints(side), "other_arm": C.arm_joints(other), "arm_gains": gains,
+            # stiffer than dex5.PD_GAINS (ASSUMED from the Dex3): two fingertips at kp 1.5 let the
+            # tube slide along the pinch as the hand moves; kp 8 still gives 0.93 Nm at 0.12 rad
+            "hand_driven": list(lay.driven), "hand_gains": [8.0, 0.3], "hand_torque_limit": dex5.TORQUE_LIMIT,
+            "open": dex5.pinch_hand(side, dex5.PINCH_OPEN), "closed": dex5.pinch_hand(side, 1.0),
+            "site_link": lay.base, "site_point": list(dex5.PINCH_POINT),
+            # palm down, fingers toward +x (the rack's columns)
+            "hand_rot": [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]],
+            "grip": [1, 2],  # thumb and index must both touch
+            "pinch_axis": list(dex5.PINCH_AXIS),
+            "grip_torque": 0.8,  # [Nm] two fingertips hold the tube: near the motors' 0.93 Nm
+            "held": dict(C.HELD_JOINTS),
+        }
+    point = dex5.TUBE_GRASP_POINT if grasp == "tube" else dex5.GRASP_POINT
     return {
         "side": side, "arm": C.arm_joints(side), "other_arm": C.arm_joints(other), "arm_gains": gains,
         "hand_driven": list(lay.driven), "hand_gains": list(dex5.PD_GAINS), "hand_torque_limit": dex5.TORQUE_LIMIT,

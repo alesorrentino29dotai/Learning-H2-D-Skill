@@ -15,8 +15,14 @@ from h2d_skill.sim.grasp_control import MotorCmd, Observation, finger_of
 
 
 class MujocoRobot:
-    def __init__(self, m: mujoco.MjModel, d: mujoco.MjData, config: dict, target_body: str):
+    def __init__(self, m: mujoco.MjModel, d: mujoco.MjData, config: dict, target_body: str,
+                 others: tuple[str, ...] = ()):
+        """`others`: bodies that neither the hand nor the object may touch (the other tubes):
+        every such contact is recorded in `collisions` (pair -> largest normal force, N)."""
         self.m, self.d = m, d
+        self.others = {m.body(n).id for n in others}
+        self.collisions: dict[str, float] = {}
+        self.collision_t: dict[str, float] = {}  # first time of each
         side, other = config["side"], ("left" if config["side"] == "right" else "right")
         roots = {m.body(f"{s}_shoulder_pitch_link").id for s in (side, other)}
         for b in range(m.nbody):
@@ -49,6 +55,13 @@ class MujocoRobot:
             self._samples += 1
             for i, c in enumerate(d.contact[:d.ncon]):
                 b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+                if self.others and (b1 in self.others) != (b2 in self.others):
+                    mover = b2 if b1 in self.others else b1
+                    if mover == self.target or mover in self.finger:
+                        mujoco.mj_contactForce(m, d, i, self._force)
+                        key = f"{m.body(mover).name}/{m.body(b1 if b1 in self.others else b2).name}"
+                        self.collisions[key] = max(self.collisions.get(key, 0.0), abs(float(self._force[0])))
+                        self.collision_t.setdefault(key, round(float(d.time), 3))
                 hand = b1 if b2 == self.target else b2 if b1 == self.target else None
                 if hand in self.finger:
                     mujoco.mj_contactForce(m, d, i, self._force)

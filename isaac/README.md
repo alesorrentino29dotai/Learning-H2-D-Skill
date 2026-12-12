@@ -165,49 +165,80 @@ Open points:
 - Isaac's tactile force from a single physics step is mostly zero impulses with spikes; the
   controller uses the mean over the 20 steps of a control period.
 
-## From one rack hole into another
+## From one rack hole into another, without touching the other tubes
 
-`grasp_mujoco.py ... rack` / `grasp_isaac.py` on its `scene.json`: a 13x100 SST tube is taken
-out of hole (0, 6) of the D13 rack and put into hole (0, 2) of the same row, with the same
-controller (`place` and `in_hole` of `GraspController`). What the scene needs, and why:
-- **13x100 tubes only**: the Dex5 wraps a tube from the side with its fingers one above the
-  other, about 7 cm of hand; the whole hand must stay above the rack (45 mm), so it can take
-  only a tube that stands out of it by that much (69 mm for a 13x100, 33 mm for a 13x75).
-- **Room around the tube**: the closing fingers reach about 4 cm behind the tube; with tubes
-  in the row two holes behind they hit them. Tubes stand only in the two back rows.
-- **Rack within reach**: centred at (0.45, -0.05) m; with the hand level the right arm reaches
-  the grasp point up to about x = 0.55 m.
+`grasp_mujoco.py ... rack`: a 13x100 SST tube is taken out of hole (2, 6) of a D13 rack full
+of tubes and put into hole (2, 2); neither the hand nor the tube may touch any other tube
+(every such contact is recorded, `touched_others`).
 
-Closed-loop steps (all on the tube's measured pose):
-- grasp point 9 / 29 mm off the tube's axis, where the closed fingers hold a tube against the
-  palm; while the fingers close, and for the first 5 cm of the lift (slowly), the hand moves
-  so that the tube stays in the middle of its hole and upright (`in_hole`);
-- carry over the target hole, then align the tube's bottom on the hole's centre (0.3 mm) and
-  its axis on the vertical (0.5 degrees) by turning the hand; down at 15 mm/s still correcting;
-  if the tube catches on a plate, back up and align again;
-- let go once the tube's bottom is 6 mm into the top plate's hole (holding it further down, a
-  tube tilted in the hand jams between the two plates), open, back away.
+**The grasp: a pinch from above.** Thumb and index tips take the cap, the palm down, the
+other three fingers straight and flat above the caps (`dex5.PINCH`, `dex5.pinch_hand`,
+`model.lowcmd_config(grasp="pinch")`). Found by a sweep of thumb / index postures and hand
+headings against a rack full of 13x100 tubes:
+- in a full rack no posture and no heading fits: holes are 18 mm apart, caps 15.5 mm wide,
+  so 2.5 mm between caps, and a Dex5 finger is about 16 mm wide;
+- with the fingers along the rack's columns (the only heading the right arm reaches palm
+  down) 8 holes must be free around the tube, 2 mm of clearance (`dex5.PINCH_FREE`); the
+  scene leaves them free around the tube and around the target hole, every other hole holds
+  a tube.
 
-| Run (2026-12-12), MuJoCo | Result |
+Controller steps for it (`hand_rot`, `grip`, `pinch_axis` in the config):
+- the hand turns palm down on its way and comes down vertically over the cap; it closes
+  when both tips touch; while closing it follows the cap, so the tube stays upright in its
+  hole; thumb and index press 0.8 Nm (the motors give 0.93), with the hand's kp 8 instead of
+  1.5 (dex5.PD_GAINS, ASSUMED): softer, the tube slides along the pinch as the hand moves;
+- out slowly, up 13 cm (the tube's bottom above the other caps), over the target hole;
+- held by two tips the tube swings about the pinch axis like a pendulum: it is straightened
+  by turning the hand only about the other axes; once its bottom is in the top plate's hole
+  the hand brings the cap over the hole's centre, which turns it upright about its bottom;
+  held down through both plates, released 7 mm above the base;
+- the grip is force-controlled (a tip under 1.5 N closes further); if both tips lose the
+  tube the hand stops and goes up (it no longer chases a pose it does not hold).
+
+| Run (2026-12-12), MuJoCo, 6 pick -> place pairs / fills | Result |
 |---|---|
-| (0,6) -> (0,2), (0,6) -> (0,4), (0,6) -> (0,0), (0,5) -> (0,8), (0,8) -> (0,6), back into its own hole | all in the hole on the first try: upright, on the base, 0.1 to 0.8 mm from the hole's centre, about 14 s |
-| Same, another random blood volume | same |
+| (2,6)->(2,2) seed 11, (2,7)->(2,3), (1,6)->(1,2) | in the hole, upright, 0.4-0.9 mm from the centre, nothing else touched, about 19 s |
+| (2,6)->(2,2) seed 7 | in the hole, nothing touched, but it slipped out of the fingers with its bottom already in the hole |
+| (3,6)->(3,2) | in the hole, nothing touched, but it slipped out of the fingers above the hole (luck) |
+| (2,5)->(2,8) | in the hole, the thumb grazed 3 tubes two rows away while inserting |
 
-Video: `docs/media/rack_tube_mujoco.mp4`.
+Video: `docs/media/rack_pinch_mujoco.mp4`. Open: the pinch slowly loses its grip (the cap
+creeps along the tips: 5 N down to 1 N in a few seconds); Isaac Sim does not run this scene
+yet (`grasp_isaac.py` does not pass the approach from above and the 13 cm lift).
 
-**Isaac Sim: the tube does not come out of its hole yet.** The hand closes on it (palm 15-30
-N, fingers 3-18 N), but the tube stays in the hole while the hand rises and the fingers slip,
-in every variant tried:
-- the closing fingers end with a jolt that pushes the tube about 1 mm against the hole's
-  wall (the hole leaves 0.5 mm per side), and the tube-rack contact force then reads 35-70 N;
-  in Isaac the fingers hold a tube about 6 mm further from the palm than in MuJoCo (from the
-  loose-tube grasp), so the same grasp point squeezes the tube sideways;
-- tried and dropped: centring the tube while closing (kept: needed in MuJoCo), slower lift
-  with the tube kept upright (kept, same reason), an integral pull on the hand's lag (the tube
-  jams harder, and MuJoCo fails), closing at half speed (no change in Isaac, MuJoCo fails).
-Next to try: a grasp point measured for Isaac's fingers, and the rack's real hole size and
-friction (14 mm and 0.4 are ASSUMED, MEASURE in `sim/labware.py`); a real rack's play decides
-whether this jam exists.
+## pi0.5 zero-shot on the same task
+
+`pi05_mujoco.py`: openpi's `pi05_droid` (pi0.5 fine-tuned on DROID: Franka arm, parallel
+gripper) drives the H2-D's right arm and the pinch, same scene and metrics. Inputs: scene
+camera as DROID's exterior camera, a camera following the hand as the wrist camera, the 7
+arm joints and the closure as the state; outputs: joint velocities (integrated to position
+targets) and gripper position (the pinch closure), 15 Hz, 8 actions per query.
+
+The policy server runs on rbsn-ws in a container built from openpi's
+`scripts/docker/serve_policy.Dockerfile` (image `openpi_server`, weights in
+`~/h2d/openpi_cache`, port 8000 bound to the workstation's localhost; reached through an SSH
+tunnel):
+
+    ssh rbsn-ws 'docker run -d --name pi05_server --gpus all -p 127.0.0.1:8000:8000 \
+      -e OPENPI_DATA_HOME=/cache -e PYTHONPATH=/app/src:/app/packages/openpi-client/src \
+      -v /root/h2d/openpi:/app -v /root/h2d/openpi_cache:/cache -w /app openpi_server \
+      /.venv/bin/python scripts/serve_policy.py policy:checkpoint --policy.config=pi05_droid \
+      --policy.dir=/cache/openpi-assets/checkpoints/pi05_droid'
+    ssh -N -L 8000:localhost:8000 rbsn-ws &
+    uv run --extra pi python isaac/pi05_mujoco.py isaac/build/pi05_zero_shot --episodes 5
+
+JAX 0.5.3 runs on the RTX 5090 (driver 580); the model takes about 20 GB, about 130 ms per
+query (through the tunnel).
+
+| Run (2026-12-12), 5 episodes of 40 s, prompt "pick up the tube with the yellow cap and put it in the empty hole on the left" | Result |
+|---|---|
+| Success (in the hole, nothing else touched) | 0 / 5 |
+| Tube lifted more than 2 cm | 0 / 5 (at most 4 mm) |
+| No other tube touched | 0 / 5 (4 to 46 contacts per episode) |
+
+Expected: DROID's joints are a Franka's, not the H2-D's, and its gripper is not a Dex5. This
+is the "before" of the LoRA fine-tuning, on demonstrations of the scripted controller.
+Video: `docs/media/pi05_zero_shot_mujoco.mp4` (2x speed; scene camera | wrist camera).
 
 ## Lab rack and BD Vacutainer tubes
 
