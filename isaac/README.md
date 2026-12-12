@@ -40,19 +40,26 @@ container offline (its telemetry and asset hub then just log warnings).
    the distal joint of each long finger is moved by a linkage. The importer puts a drive on
    every joint, and a drive fighting the `mimic` constraint made the simulation diverge within
    30 steps.
-2. **Gravity off on the arm and body links**, as `gravcomp` does in MuJoCo and as Unitree's own
-   Isaac configuration of the H2-D does: it stands in for the arm controller's gravity
-   feed-forward.
-3. **Armature 0.01 on every joint**, the generic unitree_mujoco value the MuJoCo model uses.
+2. **Gravity off on every link, hands included**, as `gravcomp` does in MuJoCo (Unitree's own
+   Isaac configuration does it for the body): it stands in for the arm controller's gravity
+   feed-forward, which also carries the 1 kg Dex5 hand. Without it the hand's weight sags the
+   grasp point by 2 cm, too much for a 13 mm tube.
+3. **The robot never sleeps** (sleep threshold 0). Weightless links resting against an object
+   fall asleep in PhysX, and a sleeping body reports no contacts to the tactile sensors.
+4. **Armature 0.01 on every joint**, the generic unitree_mujoco value the MuJoCo model uses.
    Without it the 4 g finger links made PhysX diverge as soon as the fingers moved.
+5. **Finger friction 1.5, combined by taking the larger value**, as MuJoCo does. PhysX would
+   otherwise average with its default of 0.5.
+6. **Convex decomposition for the hand meshes** instead of one convex hull per link: the hull
+   of the palm fills its hollow, where a 13 mm tube has to sit.
 
 ## Checked (2026-12-12)
 
 | | Isaac Sim 6.0.1 | MuJoCo 4.0.1 |
 |---|---|---|
 | Joints | 60 | 60 |
-| Holding the home pose 2 s, worst joint | 0.024 rad (left wrist pitch) | |
-| Closing both hands 2 s, worst driven joint | 0.028 rad | 0.031 rad |
+| Holding the home pose 2 s, worst joint | 0.000 rad | |
+| Closing both hands 2 s, worst driven joint | 0.002 rad | 0.031 rad |
 | Coupled joints vs leader x ratio | 0.000 rad | 0.000 rad |
 | Speed, one robot, 600 Hz | about 0.1 x real time (CPU pipeline) | about 25 x real time |
 
@@ -71,29 +78,34 @@ grasp point.
 
 | | Isaac Sim 6.0.1 | MuJoCo 4.0.1 |
 |---|---|---|
-| Regions in contact | palm, index, middle, ring and little tips | palm, index, middle, ring and little tips |
-| Palm | 12.5 N | 29.9 N |
-| Index / middle / ring / little tip | 3.2 / 4.6 / 4.1 / 4.9 N | 6.5 / 4.8 / 6.8 / 19.0 N |
-| Total | 29.1 N | 67.0 N |
+| Regions in contact | ring and little tips (21 contacts) | palm, index, middle, ring and little tips |
+| Total | 1.1 N | 71.4 N |
 
-Same regions, but MuJoCo reads about twice the force. The two contact models differ (PhysX
-rigid contacts against MuJoCo's soft ones), and a finger at its 0.93 Nm torque limit can push
-with roughly 10 to 20 N at the tip, so MuJoCo's 19 N on the little finger is at the edge of
-what the motors allow. Which one is closer to the real Dex5-1P needs a measurement on the hand.
-
-Not done yet: objects and scenes, cameras, and a comparison of whole trajectories between the
-two simulators.
+With the hand's weight compensated, Isaac's fingers squeeze the cylinder with about 1 N in all.
+An earlier version, with gravity on the hands, read 29 N: most of it was the hand's weight
+resting on the cylinder, not the fingers. MuJoCo's soft contacts read 71 N; a finger at its
+0.93 Nm torque limit can push with roughly 10 to 20 N at the tip. This gap is open: it is the
+first thing to look at in Isaac (drive units and force limits of the finger joints, contact
+offsets), and only a measurement on the real Dex5-1P will say which simulator is closer.
 
 ## Same grasp in both simulators
 
-`record_reference.py` runs a scripted right-hand pick of the can in MuJoCo and records the
-joint targets every 1/30 s. `replay.py` sends the same targets to the robot in Isaac Sim
-(600 Hz physics) and renders the run with RTX from the same camera.
+`record_reference.py` runs a scripted right-hand pick in MuJoCo and records the joint targets
+every 1/30 s. `replay.py` sends the same targets to the robot in Isaac Sim (600 Hz physics)
+and renders the run with RTX from the same camera. Two objects: the 44 mm can (power grasp),
+and a loose 13x75 tube standing beside the rack (`tube` grasp in `sim/dex5.py`: fingers curled
+round the tube, grasp point `<side>_grasp_tube`, found by a sweep in MuJoCo; it lifts the tube
+with the tube placed up to 5 mm off, `tests/test_labware.py`).
 
 | Check (2026-12-12) | MuJoCo | Isaac Sim |
 |---|---|---|
-| Can lifted | 9.7 cm | 9.3 cm |
-| Can upright at the end (axis z) | 0.998 | 0.997 |
+| Can lifted, upright at the end (axis z) | 9.8 cm, 0.999 | 9.3 cm, 0.999 |
+| Tube lifted, upright at the end | 9.8 cm, 1.000 | **dropped**: tips over as the lift starts |
+
+The tube grasp does not transfer to Isaac yet. Along the way: the arm reaches the same grasp
+point in both simulators (within 2 mm), and one Isaac run (hands with convex decomposition,
+before the sleep fix) lifted it 10.2 cm with 27 degrees of tilt, so the result flips with small
+changes. It is consistent with the weak finger force above.
 
 ## Lab rack and BD Vacutainer tubes
 

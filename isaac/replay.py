@@ -1,14 +1,14 @@
-"""Replays the MuJoCo reference grasp in Isaac Sim, renders it, and compares the outcome.
+"""Replays a MuJoCo reference grasp in Isaac Sim, renders it, and compares the outcome.
 
     ./python.sh /work/isaac/replay.py /work/usd/h2d_dex5/h2d_dex5.usda /work/isaac/build/reference/trajectory.json /work/out
 
-Same scene as record_reference.py (table, can, camera), same joint targets every 1/30 s, 600 Hz
-physics. Writes `frames.npz` (RGB frames from the reference camera, rendered with RTX) and
-prints one JSON line starting with RESULT with the can's lift and tilt at the end.
+Same scene as record_reference.py (table, can or rack and tubes, camera), same joint targets
+every 1/30 s, 600 Hz physics. Writes `frames.npz` (RGB frames from the reference camera, RTX
+real time) and `track.json` (the picked object's pose per frame), and prints one JSON line
+starting with RESULT with the object's lift and tilt at the end.
 """
 
 import json
-import math
 import sys
 from pathlib import Path
 
@@ -23,7 +23,8 @@ import omni.replicator.core as rep  # noqa: E402
 from isaacsim.core.experimental.objects import GroundPlane  # noqa: E402
 from isaacsim.core.experimental.prims import Articulation, RigidPrim  # noqa: E402
 from isaacsim.core.simulation_manager import SimulationManager  # noqa: E402
-from pxr import Gf, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade  # noqa: E402
+from lab_usd import LabStage  # noqa: E402
+from pxr import UsdGeom, UsdPhysics  # noqa: E402
 
 usd, trajectory_path, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
 out.mkdir(parents=True, exist_ok=True)
@@ -36,79 +37,40 @@ stage_utils.set_stage_units(meters_per_unit=1.0)
 GroundPlane("/World/GroundPlane", positions=[[0.0, 0.0, scene["floor_z"]]])
 stage_utils.add_reference_to_stage(usd_path=usd, path="/World/H2D")
 stage = stage_utils.get_current_stage()
+lab = LabStage(stage, scene.get("pet_ior", 1.575))
+lab.lights()
+lab.table(scene["table"])
 
-UsdLux.DomeLight.Define(stage, "/World/Dome").CreateIntensityAttr(900.0)
-sun = UsdLux.DistantLight.Define(stage, "/World/Sun")
-sun.CreateIntensityAttr(2500.0)
-UsdGeom.XformCommonAPI(sun.GetPrim()).SetRotate(Gf.Vec3f(-40.0, 25.0, 0.0))
-
-
-def surface(path: str, rgb, friction: float | None = None) -> UsdShade.Material:
-    material = UsdShade.Material.Define(stage, path)
-    shader = UsdShade.Shader.Define(stage, path + "/Shader")
-    shader.CreateIdAttr("UsdPreviewSurface")
-    shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgb))
-    shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.5)
-    shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)
-    material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
-    if friction is not None:
-        physics = UsdPhysics.MaterialAPI.Apply(material.GetPrim())
-        physics.CreateStaticFrictionAttr(friction)
-        physics.CreateDynamicFrictionAttr(friction)
-    return material
-
-
-def bind(prim, material) -> None:
-    UsdShade.MaterialBindingAPI.Apply(prim).Bind(material)
-
-
-table = scene["table"]
-top = UsdGeom.Cube.Define(stage, "/World/Table")
-top.CreateSizeAttr(1.0)
-api = UsdGeom.XformCommonAPI(top.GetPrim())
-api.SetTranslate(Gf.Vec3d(*table["center"]))
-api.SetScale(Gf.Vec3f(*(2 * h for h in table["half_size"])))
-UsdPhysics.CollisionAPI.Apply(top.GetPrim())
-bind(top.GetPrim(), surface("/World/Looks/Wood", (0.72, 0.58, 0.42), friction=1.0))
-
-can_spec = scene["can"]
-can = UsdGeom.Cylinder.Define(stage, "/World/Can")
-can.CreateAxisAttr("Z")
-can.CreateRadiusAttr(can_spec["radius"])
-can.CreateHeightAttr(2 * can_spec["half_height"])
-x, y, z, *_ = ticks[0]["can"]
-UsdGeom.XformCommonAPI(can.GetPrim()).SetTranslate(Gf.Vec3d(x, y, z))
-UsdPhysics.CollisionAPI.Apply(can.GetPrim())
-UsdPhysics.RigidBodyAPI.Apply(can.GetPrim())
-UsdPhysics.MassAPI.Apply(can.GetPrim()).CreateMassAttr(can_spec["mass"])
-bind(can.GetPrim(), surface("/World/Looks/Red", (0.85, 0.12, 0.12), friction=can_spec["friction"]))
-
-cam_spec = scene["camera"]
-camera = UsdGeom.Camera.Define(stage, "/World/Camera")
-h_aperture = 20.955
-v_aperture = h_aperture * 480 / 640
-camera.CreateHorizontalApertureAttr(h_aperture)
-camera.CreateVerticalApertureAttr(v_aperture)
-camera.CreateFocalLengthAttr((v_aperture / 2) / math.tan(math.radians(cam_spec["fovy"]) / 2))
-camera.CreateClippingRangeAttr(Gf.Vec2f(0.05, 100.0))
-view = Gf.Matrix4d().SetLookAt(Gf.Vec3d(*cam_spec["position"]), Gf.Vec3d(*cam_spec["lookat"]), Gf.Vec3d(0, 0, 1))
-camera.AddTransformOp().Set(view.GetInverse())
+if "can" in scene:  # the tabletop can: a plain cylinder
+    spec = scene["can"]
+    can = UsdGeom.Cylinder.Define(stage, "/World/Lab/can")
+    can.CreateAxisAttr("Z")
+    can.CreateRadiusAttr(spec["radius"])
+    can.CreateHeightAttr(2 * spec["half_height"])
+    lab.place(can.GetPrim(), ticks[0]["object"][:3])
+    UsdPhysics.CollisionAPI.Apply(can.GetPrim())
+    UsdPhysics.RigidBodyAPI.Apply(can.GetPrim())
+    UsdPhysics.MassAPI.Apply(can.GetPrim()).CreateMassAttr(spec["mass"])
+    lab.bind(can.GetPrim(), lab.material("can", (0.85, 0.12, 0.12), "can", friction=spec["friction"]))
+else:
+    lab.objects(scene["objects"])
+target_path = f"/World/Lab/{scene['target']}"
 
 SimulationManager.setup_simulation(dt=DT, device="cpu")
 robot = Articulation("/World/H2D/Geometry")
-can_prim = RigidPrim("/World/Can")
-render_product = rep.create.render_product("/World/Camera", (640, 480))
-rgb = rep.AnnotatorRegistry.get_annotator("rgb")
-rgb.attach([render_product])
+picked = RigidPrim(target_path)
+rgb = lab.camera("reference", scene["camera"], 640, 480)
 
 app_utils.play()
-app.update()
+for _ in range(30):  # let the renderer compile the materials (OmniGlass) before the run starts
+    app.update()
+rep.orchestrator.step(rt_subframes=16, pause_timeline=True, delta_time=0.0)
 dofs = list(robot.dof_names)
 index = {n: i for i, n in enumerate(dofs)}
 target = np.asarray(robot.get_dof_positions().numpy()).reshape(-1).copy()
 missing = sorted(set(ticks[0]["targets"]) - set(index))
-frames, can_track = [], []
-for k, tick in enumerate(ticks):
+frames, track, positions = [], [], []  # positions: joint positions before each tick's targets
+for tick in ticks:
     for joint, value in tick["targets"].items():
         if joint in index:
             target[index[joint]] = value
@@ -119,18 +81,20 @@ for k, tick in enumerate(ticks):
     image = np.asarray(rgb.get_data())
     if image.size:
         frames.append(image[..., :3].copy())
-    position, orientation = can_prim.get_world_poses()
-    can_track.append(np.concatenate([np.asarray(position.numpy()).reshape(-1), np.asarray(orientation.numpy()).reshape(-1)]))
+    actual = np.asarray(robot.get_dof_positions().numpy()).reshape(-1)
+    positions.append({n: round(float(actual[index[n]]), 5) for n in tick["targets"] if n in index})
+    position, orientation = picked.get_world_poses()
+    track.append(np.concatenate([np.asarray(position.numpy()).reshape(-1), np.asarray(orientation.numpy()).reshape(-1)]))
 
 np.savez_compressed(out / "frames.npz", frames=np.stack(frames) if frames else np.zeros((0, 480, 640, 3), np.uint8))
-final = can_track[-1]
-w, qx, qy, qz = final[3:7]
-upright = 1 - 2 * (qx * qx + qy * qy)  # z component of the can's axis
+final = track[-1]
+_, qx, qy, _ = final[3:7]
 result = {
-    "simulator": "isaac", "frames": len(frames), "missing_joints": missing,
-    "can_lift_m": round(float(final[2] - ticks[0]["can"][2]), 3), "can_upright": round(float(upright), 3),
+    "simulator": "isaac", "object": scene["target"], "frames": len(frames), "missing_joints": missing,
+    "lift_m": round(float(final[2] - ticks[0]["object"][2]), 3),
+    "upright": round(float(1 - 2 * (qx * qx + qy * qy)), 3),  # z component of the object's axis
     "reference": trajectory["result"],
 }
-(out / "can_track.json").write_text(json.dumps([c.round(5).tolist() for c in can_track]))
+(out / "track.json").write_text(json.dumps({"object": [t.round(5).tolist() for t in track], "positions": positions}))
 print("RESULT " + json.dumps(result), flush=True)
 app.close()

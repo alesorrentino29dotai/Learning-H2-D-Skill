@@ -38,6 +38,11 @@ WRIST_OFFSET = (0.054425, 0.0, 0.0)  # ASSUMED: the Dex1 flange of the H2-D URDF
 # x toward the thumb side, y along the fingers, z out of the palm (sign applied per hand).
 # Found by a sweep of scripted grasps of the 44 mm can (see tests/test_dex5.py).
 GRASP_POINT = (-0.030, 0.060, 0.030)
+# Centre of a 13 mm blood collection tube wrapped by the curled fingers: further out of the
+# palm than the can. Found by a sweep of scripted picks of a loose 13x75 tube held 45 mm above
+# the table; lifts it with the tube placed up to 5 mm off in x and y (9 of 9 placements).
+# The site is `<side>_grasp_tube`.
+TUBE_GRASP_POINT = (-0.030, 0.060, 0.045)
 
 # Dex5-1P pressure sensors: (region, rows along the finger, columns across it).
 TAXEL_RANGE_N = (0.098, 24.5)  # 10 g .. 2500 g
@@ -216,8 +221,9 @@ def add_grasp_site(spec: mujoco.MjSpec, side: str) -> None:
     mujoco.mju_quat2Mat(rot, np.array(mount_quat(side)))
     quat = np.zeros(4)
     mujoco.mju_mat2Quat(quat, rot.reshape(3, 3).T.reshape(-1))
-    spec.body(lay.base).add_site(
-        name=f"{side}_grasp", pos=[x, y, lay.palm_sign * z], quat=quat.tolist(), size=[0.005, 0, 0], rgba=[0, 0, 0, 0])
+    for name, (x, y, z) in ((f"{side}_grasp", (x, y, z)), (f"{side}_grasp_tube", TUBE_GRASP_POINT)):
+        spec.body(lay.base).add_site(
+            name=name, pos=[x, y, lay.palm_sign * z], quat=quat.tolist(), size=[0.005, 0, 0], rgba=[0, 0, 0, 0])
 
 
 class Tactile:
@@ -265,12 +271,14 @@ def posture(side: str, thumb=(0.0, 0.0, 0.0, 0.0), spread=0.0, flex=(0.0, 0.0)) 
 # Power grasp of a can-sized cylinder, found by the same sweep: thumb yaw, roll, pitch, tip
 # pitch, then finger abduction and root / middle flexion.
 POWER_GRASP = {"thumb": (0.3, 1.4, 0.8, 0.8), "spread": 0.0, "flex": (1.1, 1.1)}
+TUBE_GRASP = {"thumb": (0.3, 1.4, 0.8, 0.8), "spread": 0.0, "flex": (1.5, 1.5)}  # fingers wrap a 13 mm tube
+GRASPS = {"power": POWER_GRASP, "tube": TUBE_GRASP}
 
 
-def open_hand(side: str) -> dict[str, float]:
+def open_hand(side: str, grasp: str = "power") -> dict[str, float]:
     """Hand open, thumb already turned toward the palm (its yaw is not reversed while grasping)."""
-    return posture(side, thumb=(POWER_GRASP["thumb"][0], 0.0, 0.0, 0.0))
+    return posture(side, thumb=(GRASPS[grasp]["thumb"][0], 0.0, 0.0, 0.0))
 
 
-def closed_hand(side: str) -> dict[str, float]:
-    return posture(side, **POWER_GRASP)
+def closed_hand(side: str, grasp: str = "power") -> dict[str, float]:
+    return posture(side, **GRASPS[grasp])

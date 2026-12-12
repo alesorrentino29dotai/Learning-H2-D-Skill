@@ -221,6 +221,11 @@ def _add_dex5_hands(spec: mujoco.MjSpec, joints: dict) -> None:
     kp, kd = dex5.PD_GAINS
     for side in C.SIDES:
         lay = dex5.layout(side)
+        # The arm controller compensates the weight of the hand it carries (about 1 kg; without
+        # it the grasp point sags 2 cm, too much for a 13 mm tube). The held object's is not.
+        for body in spec.bodies:
+            if body.name.startswith(lay.prefix):
+                body.gravcomp = 1.0
         for name in lay.joints:
             joint = joints[name]
             _set_joint_dynamics(joint, HAND_FRICTIONLOSS)

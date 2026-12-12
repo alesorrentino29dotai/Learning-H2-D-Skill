@@ -7,9 +7,17 @@ simulators can be compared joint by joint. After the import, two fixes are writt
 root layer of the USD:
 - the coupled distal finger joints lose their drive: the `mimic` constraint moves them, and a
   drive of their own fights it and makes the simulation diverge within 30 steps;
-- gravity is switched off on every link except the hands' (as `gravcomp` in MuJoCo, and as in
-  Unitree's own Isaac configuration of the H2-D): it stands in for the gravity feed-forward of
-  the real arm controller;
+- gravity is switched off on every link, hands included (as `gravcomp` in MuJoCo; Unitree's
+  own Isaac configuration does it for the body): it stands in for the gravity feed-forward of
+  the real arm controller, which also carries the weight of the Dex5 hand (about 1 kg, which
+  otherwise sags the grasp point by 2 cm, too much for a 13 mm tube);
+- the robot never goes to sleep (sleep threshold 0): weightless links that rest against an
+  object fall asleep in PhysX, and sleeping bodies report no contacts to the tactile sensors;
+- the hand links collide through a convex decomposition of their meshes instead of one convex
+  hull: the hull of the palm fills its hollow, where a 13 mm tube has to sit;
+- the hand links get a physics material with friction 1.5, combined with the other body's by
+  taking the larger value, as MuJoCo does with its finger friction of 1.5 (PhysX would
+  otherwise average with a default of 0.5);
 - every joint gets an armature of 0.01, the generic value of unitree_mujoco that the MuJoCo
   model uses too. Without it the Dex5 finger links (down to 4 g) make PhysX diverge as soon
   as the fingers move.
@@ -45,13 +53,20 @@ config = URDFImporterConfig(
 )
 path = URDFImporter(config).import_urdf()
 
+import os  # noqa: E402
 import re  # noqa: E402
 
-from pxr import PhysxSchema, Usd, UsdPhysics  # noqa: E402
+from pxr import PhysxSchema, Usd, UsdPhysics, UsdShade  # noqa: E402
 
 FOLLOWER = re.compile(r".*_hand_Pitch_[2-5]4[LR]$")
 stage = Usd.Stage.Open(path)
-released = weightless = armatured = 0
+released = weightless = armatured = rubbed = decomposed = 0
+# Under the default prim, so that it comes along when the robot is referenced into a scene.
+finger_material = UsdShade.Material.Define(stage, stage.GetDefaultPrim().GetPath().AppendPath("PhysicsMaterials/finger"))
+friction = UsdPhysics.MaterialAPI.Apply(finger_material.GetPrim())
+friction.CreateStaticFrictionAttr(1.5)
+friction.CreateDynamicFrictionAttr(1.5)
+PhysxSchema.PhysxMaterialAPI.Apply(finger_material.GetPrim()).CreateFrictionCombineModeAttr("max")
 for prim in stage.Traverse():
     name = prim.GetName()
     if prim.IsA(UsdPhysics.RevoluteJoint) or prim.IsA(UsdPhysics.PrismaticJoint):
@@ -62,10 +77,26 @@ for prim in stage.Traverse():
         drive.GetStiffnessAttr().Set(0.0)
         drive.GetDampingAttr().Set(0.0)
         released += 1
-    if prim.HasAPI(UsdPhysics.RigidBodyAPI) and "_hand_" not in name:
-        PhysxSchema.PhysxRigidBodyAPI.Apply(prim).CreateDisableGravityAttr(True)
+    if prim.HasAPI(UsdPhysics.ArticulationRootAPI):
+        PhysxSchema.PhysxArticulationAPI.Apply(prim).CreateSleepThresholdAttr(0.0)
+    if prim.HasAPI(UsdPhysics.RigidBodyAPI):
+        body = PhysxSchema.PhysxRigidBodyAPI.Apply(prim)
+        body.CreateDisableGravityAttr(True)
+        body.CreateSleepThresholdAttr(0.0)
         weightless += 1
+        if "_hand_" in name:
+            UsdShade.MaterialBindingAPI.Apply(prim).Bind(
+                finger_material, UsdShade.Tokens.weakerThanDescendants, "physics")
+            rubbed += 1
 stage.GetRootLayer().Save()
+# The collision meshes live in the instanced prototypes of the importer's payload.
+instances = Usd.Stage.Open(os.path.join(os.path.dirname(path), "payloads", "instances.usda"))
+for prim in instances.Traverse():
+    if prim.HasAPI(UsdPhysics.MeshCollisionAPI) and "_hand_" in str(prim.GetPath()):
+        UsdPhysics.MeshCollisionAPI(prim).GetApproximationAttr().Set(UsdPhysics.Tokens.convexDecomposition)
+        decomposed += 1
+instances.GetRootLayer().Save()
 print(f"USD written: {path} ({released} follower drives released, gravity off on {weightless} links, "
-      f"armature on {armatured} joints)", flush=True)
+      f"armature on {armatured} joints, finger friction on {rubbed} hand links, "
+      f"convex decomposition on {decomposed} hand meshes)", flush=True)
 app.close()

@@ -10,10 +10,12 @@ from h2d_skill.sim import model as M
 
 
 class ArmIK:
-    def __init__(self, model: mujoco.MjModel, side: str, damping: float = 0.03, posture_gain: float = 0.05):
+    def __init__(self, model: mujoco.MjModel, side: str, damping: float = 0.03, posture_gain: float = 0.05,
+                 site: str | None = None):
+        """`site`: the point of the hand to place (default `<side>_grasp`)."""
         self.model = model
         self.data = mujoco.MjData(model)
-        self.site = model.site(f"{side}_grasp").id
+        self.site = model.site(site or f"{side}_grasp").id
         self.qadr = M.joint_qpos_addr(model, C.arm_joints(side))
         self.dadr = M.joint_dof_addr(model, C.arm_joints(side))
         self.range = np.array([model.jnt_range[model.joint(n).id] for n in C.arm_joints(side)])

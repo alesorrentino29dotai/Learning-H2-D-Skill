@@ -1,11 +1,16 @@
 """Records a reference grasp in MuJoCo, to replay in Isaac Sim (replay.py) for a sim2sim check.
 
-    uv run python isaac/record_reference.py isaac/build/reference
+    uv run python isaac/record_reference.py isaac/build/reference         # the can
+    uv run python isaac/record_reference.py isaac/build/reference_tube tube
 
-Scripted pick with the right Dex5: from the zero pose the arm retracts, goes beside the can,
-closes the hand, lifts the can by 10 cm and holds it. Writes:
+Scripted pick with the right Dex5: from the zero pose the arm retracts, goes beside the object,
+closes the hand, lifts the object by 10 cm and holds it. Objects:
+- `can`: the 44 mm can of the tabletop scene, power grasp;
+- `tube`: a loose 13x75 K2EDTA tube with a random blood volume, standing on the table next to
+  the D13 rack full of tubes (labware.py), tube grasp.
+Writes:
 - `trajectory.json`: per control period (30 Hz) the position target of every driven joint,
-  the can pose, and the scene (table, can, camera) so that Isaac builds the same one;
+  the object's pose, and the scene (table, objects, camera) so that Isaac builds the same one;
 - `mujoco.mp4`: the run seen from the camera that replay.py uses in Isaac.
 """
 
@@ -26,13 +31,22 @@ import numpy as np
 
 from h2d_skill.sim import constants as C
 from h2d_skill.sim import dex5
+from h2d_skill.sim import labware as L
 from h2d_skill.sim import model as M
 from h2d_skill.sim.ik import ArmIK
 
 SIDE = "right"
-CAN_XY = (0.42, -0.06)  # clear of the hand in the zero pose, reachable from the right
 SUBSTEPS = round(1.0 / (C.FPS * M.TIMESTEP))
-CAMERA = {"lookat": [0.40, -0.10, 1.00], "distance": 1.1, "azimuth": 215.0, "elevation": -18.0, "fovy": 45.0}
+SEED = 7
+SETTLE = 15  # control periods (0.5 s) of waiting at the grasp before closing the hand
+RACK_POS = (0.56, 0.0, M.TABLE_TOP_Z)
+OBJECTS = {
+    # xy on the table (clear of the hand in the zero pose), grasp height above the table, IK site, grasp
+    "can": {"xy": (0.42, -0.06), "height": M.CAN_HALF_HEIGHT, "site": f"{SIDE}_grasp", "grasp": "power",
+            "camera": {"lookat": [0.40, -0.10, 1.00], "distance": 1.1, "azimuth": 215.0, "elevation": -18.0, "fovy": 45.0}},
+    "tube": {"xy": (0.42, -0.10), "height": 0.045, "site": f"{SIDE}_grasp_tube", "grasp": "tube",
+             "camera": {"lookat": [0.46, -0.08, 1.0], "distance": 0.6, "azimuth": 140.0, "elevation": -15.0, "fovy": 45.0}},
+}
 
 
 def camera_position(cam: dict) -> list[float]:
@@ -41,15 +55,37 @@ def camera_position(cam: dict) -> list[float]:
     return (np.array(cam["lookat"]) - cam["distance"] * forward).tolist()
 
 
-def main(out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
+def build(kind: str):
+    """Model, the name of the object to pick, and the lab objects placed in the scene."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        m = M.build_model("tabletop", hands="dex5")
-    m.vis.global_.fovy = CAMERA["fovy"]
+        spec = M.build_spec("tabletop", hands="dex5")
+        placed = []
+        if kind == "tube":
+            rack, tubes = L.rack_with_tubes(L.demo_layout(), seed=SEED)
+            spec_tube = L.TUBES["k2edta_13x75"]
+            volume = spec_tube.draw_volume * np.random.default_rng(SEED + 2).uniform(*L.FILL_RANGE)
+            target = L.tube(spec_tube, "tube_target", volume)
+            placed = [(rack, np.array(RACK_POS))] + [(o, np.array(RACK_POS) + rel) for o, rel in tubes]
+            placed.append((target, np.array([*OBJECTS["tube"]["xy"], M.TABLE_TOP_Z])))
+            for obj, pos in placed:
+                L.add_mujoco(spec, obj, pos)
+        m = spec.compile()
+    return m, ("can" if kind == "can" else "tube_target"), placed
+
+
+def main(out: Path, kind: str = "can") -> None:
+    cfg = OBJECTS[kind]
+    out.mkdir(parents=True, exist_ok=True)
+    m, body, placed = build(kind)
+    m.vis.global_.fovy = cfg["camera"]["fovy"]
     d = mujoco.MjData(m)
+    obj_q = m.joint(f"{body}_free").qposadr[0]
     can_q = m.joint("can_free").qposadr[0]
-    d.qpos[can_q:can_q + 7] = (*CAN_XY, M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT, 1, 0, 0, 0)
+    if kind == "can":
+        d.qpos[can_q:can_q + 7] = (*cfg["xy"], M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT, 1, 0, 0, 0)
+    else:
+        d.qpos[can_q:can_q + 3] = (3.0, 3.0, 0.5)  # out of the way
     mujoco.mj_forward(m, d)
 
     driven = [m.actuator(a).name for a in range(m.nu)
@@ -57,23 +93,24 @@ def main(out: Path) -> None:
     act = {n: m.actuator(n).id for n in driven}
     targets = {n: float(d.qpos[m.joint(n).qposadr[0]]) for n in driven}
     targets.update(C.HELD_JOINTS)
-    ik = ArmIK(m, SIDE)
+    ik = ArmIK(m, SIDE, site=cfg["site"])
     ik.sync(d.qpos)
     _, quat = ik.pose()
-    opened, closed = dex5.open_hand(SIDE), dex5.closed_hand(SIDE)
+    opened, closed = dex5.open_hand(SIDE, cfg["grasp"]), dex5.closed_hand(SIDE, cfg["grasp"])
     renderer = mujoco.Renderer(m, 480, 640)
     view = mujoco.MjvCamera()
-    view.lookat[:] = CAMERA["lookat"]
-    view.distance, view.azimuth, view.elevation = CAMERA["distance"], CAMERA["azimuth"], CAMERA["elevation"]
+    view.lookat[:] = cfg["camera"]["lookat"]
+    view.distance, view.azimuth, view.elevation = (cfg["camera"][k] for k in ("distance", "azimuth", "elevation"))
     ticks, frames = [], []
 
     def tick(closure: float) -> None:
-        for n, v in ((n, (1 - closure) * opened[n] + closure * closed[n]) for n in closed):
-            targets[n] = float(v)
+        for n in closed:
+            targets[n] = float((1 - closure) * opened[n] + closure * closed[n])
         for n, a in act.items():
             d.ctrl[a] = targets[n]
         ticks.append({"t": round(d.time, 4), "targets": dict(targets),
-                      "can": [round(float(v), 5) for v in d.qpos[can_q:can_q + 7]]})
+                      "positions": {n: round(float(d.qpos[m.joint(n).qposadr[0]]), 5) for n in targets},
+                      "object": [round(float(v), 5) for v in d.qpos[obj_q:obj_q + 7]]})
         mujoco.mj_step(m, d, SUBSTEPS)
         renderer.update_scene(d, camera=view)
         frames.append(renderer.render().copy())
@@ -86,31 +123,37 @@ def main(out: Path) -> None:
                 targets[n] = float(v)
             tick(closure)
 
-    can = np.array([*CAN_XY, M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT])
+    start_z = float(d.qpos[obj_q + 2])
+    grasp = np.array([*cfg["xy"], M.TABLE_TOP_Z + cfg["height"]])
     outer = np.array([0.0, -0.12, 0.0])
     move([0.28, -0.20, 1.12], 0, 45)
-    move(can + outer + [0, 0, 0.05], 0, 40)
-    move(can + outer, 0, 20)
-    move(can, 0, 30)
+    move(grasp + outer + [0, 0, 0.05], 0, 40)
+    move(grasp + outer, 0, 20)
+    move(grasp, 0, 30)
+    for _ in range(SETTLE):  # let the arm reach the grasp before closing (Isaac's arm lags more)
+        tick(0)
     for k in range(1, 26):
         tick(k / 25)
-    move(can + [0, 0, 0.10], 1, 40)
+    move(grasp + [0, 0, 0.10], 1, 40)
     for _ in range(30):
         tick(1)
 
-    lift = float(d.qpos[can_q + 2] - (M.TABLE_TOP_Z + M.CAN_HALF_HEIGHT))
-    upright = float(d.xmat[m.body("can").id][8])
+    lift = float(d.qpos[obj_q + 2] - start_z)
+    upright = float(d.xmat[m.body(body).id][8])
+    camera = {**cfg["camera"], "position": camera_position(cfg["camera"])}
     scene = {
         "table": {"center": [*M.TABLE_CENTER_XY, M.TABLE_TOP_Z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
-        "can": {"radius": M.CAN_RADIUS, "half_height": M.CAN_HALF_HEIGHT, "mass": 0.08, "friction": 1.5},
-        "floor_z": M.FLOOR_Z,
-        "camera": {**CAMERA, "position": camera_position(CAMERA)},
+        "floor_z": M.FLOOR_Z, "camera": camera, "target": body, "pet_ior": L.PET_IOR,
     }
-    result = {"simulator": "mujoco", "can_lift_m": round(lift, 3), "can_upright": round(upright, 3), "ticks": len(ticks)}
+    if kind == "can":
+        scene["can"] = {"radius": M.CAN_RADIUS, "half_height": M.CAN_HALF_HEIGHT, "mass": 0.08, "friction": 1.5}
+    else:
+        scene["objects"] = L.as_dict(placed)
+    result = {"simulator": "mujoco", "object": kind, "lift_m": round(lift, 3), "upright": round(upright, 3), "ticks": len(ticks)}
     (out / "trajectory.json").write_text(json.dumps({"dt": 1.0 / C.FPS, "scene": scene, "ticks": ticks, "result": result}))
     iio.imwrite(out / "mujoco.mp4", np.stack(frames), fps=C.FPS, codec="libx264")
     print("RESULT " + json.dumps(result))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1] if len(sys.argv) > 1 else "isaac/build/reference"))
+    main(Path(sys.argv[1] if len(sys.argv) > 1 else "isaac/build/reference"), sys.argv[2] if len(sys.argv) > 2 else "can")
