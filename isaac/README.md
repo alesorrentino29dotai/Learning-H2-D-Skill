@@ -83,3 +83,36 @@ what the motors allow. Which one is closer to the real Dex5-1P needs a measureme
 
 Not done yet: objects and scenes, cameras, and a comparison of whole trajectories between the
 two simulators.
+
+## Same grasp in both simulators
+
+`record_reference.py` runs a scripted right-hand pick of the can in MuJoCo and records the
+joint targets every 1/30 s. `replay.py` sends the same targets to the robot in Isaac Sim
+(600 Hz physics) and renders the run with RTX from the same camera.
+
+| Check (2026-12-12) | MuJoCo | Isaac Sim |
+|---|---|---|
+| Can lifted | 9.7 cm | 9.3 cm |
+| Can upright at the end (axis z) | 0.998 | 0.997 |
+
+## Lab rack and BD Vacutainer tubes
+
+`src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both
+simulators. BD publishes no CAD for its tubes, and the ready-made lab assets we found are either
+non-commercial (LabUtopia, CC BY-NC 4.0) or have no licence (AutoBio). So the geometry is ours,
+built from nominal dimensions:
+
+- tubes 13x75 (K2EDTA, 4 mL, lavender), 13x100 (SST, 5 mL, gold), 16x100 (serum, 10 mL, red),
+  from the BD Vacutainer tube guide; PET body, blood column (1.0506 g/mL, Trudnowski & Rico 1974);
+- rack: Sarstedt 93.853 block rack D13, 50 places (5 x 10), 180 x 96 x 45 mm, polypropylene.
+
+Values marked MEASURE in the code are not published (cap size, wall thickness, hole pitch and
+size, friction) and should come from a caliper on real tubes and racks.
+
+`export_lab.py` writes the scene for Isaac; `lab_scene.py` builds it, lets the tubes settle for
+2 s and renders it. Tubes after 2 s: max tilt 0.29 deg in MuJoCo, 0.0 in Isaac.
+
+![Rack and tubes in Isaac Sim](../docs/media/lab_rack_isaac.png)
+
+The PET body renders dark: UsdPreviewSurface opacity does not give a clear plastic in RTX.
+An OmniGlass material (IOR 1.575) is the next step.
