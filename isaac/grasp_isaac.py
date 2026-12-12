@@ -12,6 +12,7 @@ Isaac side of the low-level commands:
 - the tactile force per finger is the normal force of PhysX's contact report between the
   hand's links and the object (as check_tactile.py), mean over the control period: a single
   step's report is mostly zero impulses with spikes while the hand moves.
+Scene `rack`: takes the tube out of its hole and puts it into another (grasp_mujoco.py).
 Writes `frames.npz` (RTX, the camera of the MuJoCo video) and `log.json`; prints RESULT.
 """
 
@@ -44,7 +45,8 @@ saved = json.load(open(scene_path))
 scene, config = saved["scene"], saved["config"]
 DT = 1.0 / 600.0
 SUBSTEPS = 20  # 30 Hz control
-MAX_TIME = 20.0
+place = scene.get("place")
+MAX_TIME = 40.0 if place else 20.0
 
 stage_utils.set_stage_units(meters_per_unit=1.0)
 GroundPlane("/World/GroundPlane", positions=[[0.0, 0.0, scene["floor_z"]]])
@@ -92,12 +94,19 @@ robot = Articulation("/World/H2D/Geometry")
 picked = RigidPrim(target_path)
 rgb = lab.camera("reference", scene["camera"], 640, 480)
 touch: dict[int, float] = {}  # impulse per finger, summed over the control period
+other = {"impulse": 0.0}  # object against anything but the hand (rack, table): for the log
+PhysxSchema.PhysxContactReportAPI.Apply(stage.GetPrimAtPath(target_path)).CreateThresholdAttr(0.0)
 
 
 def on_report(headers, points, *_):
     for header in headers:
         a0, a1 = str(PhysicsSchemaTools.intToSdfPath(header.actor0)), str(PhysicsSchemaTools.intToSdfPath(header.actor1))
         hand = a0 if a1 == target_path else a1 if a0 == target_path else None
+        if hand is not None and hand not in finger_of_path:
+            for k in range(header.contact_data_offset, header.contact_data_offset + header.num_contact_data):
+                p = points[k]
+                other["impulse"] += abs(float(np.array(p.impulse, dtype=float) @ np.array(p.normal, dtype=float)))
+            continue
         if hand not in finger_of_path:
             continue
         f = finger_of_path[hand]
@@ -121,7 +130,7 @@ for n, v in held.items():
 kp0, kd0 = (np.asarray(g.numpy()).reshape(-1) for g in robot.get_dof_gains())
 print("GAINS before", {n: (round(float(kp0[index[n]]), 3), round(float(kd0[index[n]]), 3))
                        for n in (config["arm"][0], config["arm"][5], config["hand_driven"][5])}, flush=True)
-controller = GraspController(urdf, config, scene["grasp_offset"])
+controller = GraspController(urdf, config, scene["grasp_offset"], place=place, in_hole=scene["kind"] == "rack")
 gains = None
 efforts = np.zeros(len(dofs))
 frames, poses = [], []
@@ -137,6 +146,8 @@ while not controller.finished and t < MAX_TIME:
     cmd = controller.step(Observation({n: float(q[index[n]]) for n in config["arm"] + config["other_arm"] + config["hand_driven"]},
                                       pose, {f: v / (SUBSTEPS * DT) for f, v in touch.items()}))
     touch.clear()
+    controller.log[-1]["other_n"] = round(other["impulse"] / (SUBSTEPS * DT), 2)
+    other["impulse"] = 0.0
     kp, kd = kp0.copy(), kd0.copy()
     for n, c in cmd.items():
         targets[index[n]] = c.q
@@ -164,6 +175,11 @@ result = {"simulator": "isaac", "object": scene["kind"], "offset_m": offset.roun
           "attempts": controller.attempt, "time_s": round(t, 2), "lift_m": round(float(final[2] - start_z), 3),
           "upright": round(float(1 - 2 * (qx * qx + qy * qy)), 3), "touch_n": controller.log[-1]["touch"],
           "weighted_links": weighted, "frames": len(frames)}
+if place:
+    result["hole_error_mm"] = round(1000 * float(np.linalg.norm(final[:2] - np.array(place["hole"]))), 2)
+    result["bottom_above_base_mm"] = round(1000 * float(final[2] - scene["base_z"]), 2)
+    result["in_hole"] = result["hole_error_mm"] < 1.0 and result["bottom_above_base_mm"] < 5.0
+    result["inserts"] = getattr(controller, "inserts", 0)
 np.savez_compressed(out / "frames.npz", frames=np.stack(frames) if frames else np.zeros((0, 480, 640, 3), np.uint8))
 (out / "log.json").write_text(json.dumps({"result": result, "log": controller.log}))
 print("RESULT " + json.dumps(result), flush=True)

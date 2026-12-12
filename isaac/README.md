@@ -165,6 +165,50 @@ Open points:
 - Isaac's tactile force from a single physics step is mostly zero impulses with spikes; the
   controller uses the mean over the 20 steps of a control period.
 
+## From one rack hole into another
+
+`grasp_mujoco.py ... rack` / `grasp_isaac.py` on its `scene.json`: a 13x100 SST tube is taken
+out of hole (0, 6) of the D13 rack and put into hole (0, 2) of the same row, with the same
+controller (`place` and `in_hole` of `GraspController`). What the scene needs, and why:
+- **13x100 tubes only**: the Dex5 wraps a tube from the side with its fingers one above the
+  other, about 7 cm of hand; the whole hand must stay above the rack (45 mm), so it can take
+  only a tube that stands out of it by that much (69 mm for a 13x100, 33 mm for a 13x75).
+- **Room around the tube**: the closing fingers reach about 4 cm behind the tube; with tubes
+  in the row two holes behind they hit them. Tubes stand only in the two back rows.
+- **Rack within reach**: centred at (0.45, -0.05) m; with the hand level the right arm reaches
+  the grasp point up to about x = 0.55 m.
+
+Closed-loop steps (all on the tube's measured pose):
+- grasp point 9 / 29 mm off the tube's axis, where the closed fingers hold a tube against the
+  palm; while the fingers close, and for the first 5 cm of the lift (slowly), the hand moves
+  so that the tube stays in the middle of its hole and upright (`in_hole`);
+- carry over the target hole, then align the tube's bottom on the hole's centre (0.3 mm) and
+  its axis on the vertical (0.5 degrees) by turning the hand; down at 15 mm/s still correcting;
+  if the tube catches on a plate, back up and align again;
+- let go once the tube's bottom is 6 mm into the top plate's hole (holding it further down, a
+  tube tilted in the hand jams between the two plates), open, back away.
+
+| Run (2026-12-12), MuJoCo | Result |
+|---|---|
+| (0,6) -> (0,2), (0,6) -> (0,4), (0,6) -> (0,0), (0,5) -> (0,8), (0,8) -> (0,6), back into its own hole | all in the hole on the first try: upright, on the base, 0.1 to 0.8 mm from the hole's centre, about 14 s |
+| Same, another random blood volume | same |
+
+Video: `docs/media/rack_tube_mujoco.mp4`.
+
+**Isaac Sim: the tube does not come out of its hole yet.** The hand closes on it (palm 15-30
+N, fingers 3-18 N), but the tube stays in the hole while the hand rises and the fingers slip,
+in every variant tried:
+- the closing fingers end with a jolt that pushes the tube about 1 mm against the hole's
+  wall (the hole leaves 0.5 mm per side), and the tube-rack contact force then reads 35-70 N;
+  in Isaac the fingers hold a tube about 6 mm further from the palm than in MuJoCo (from the
+  loose-tube grasp), so the same grasp point squeezes the tube sideways;
+- tried and dropped: centring the tube while closing (kept: needed in MuJoCo), slower lift
+  with the tube kept upright (kept, same reason), an integral pull on the hand's lag (the tube
+  jams harder, and MuJoCo fails), closing at half speed (no change in Isaac, MuJoCo fails).
+Next to try: a grasp point measured for Isaac's fingers, and the rack's real hole size and
+friction (14 mm and 0.4 are ASSUMED, MEASURE in `sim/labware.py`); a real rack's play decides
+whether this jam exists.
+
 ## Lab rack and BD Vacutainer tubes
 
 `src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both

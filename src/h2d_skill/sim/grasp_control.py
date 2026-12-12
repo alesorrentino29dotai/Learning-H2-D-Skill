@@ -18,7 +18,13 @@ What is closed-loop:
   object's size; a finger that reaches the closed posture without touching counts as missed.
   If two fingers do not touch, with the thumb or the palm on the other side, the hand opens
   and the grasp starts again from the object's new pose (`MAX_ATTEMPTS`);
-- the lift: if the object stays `DROP` behind the rising hand, it slipped out: same retry.
+- the lift: if the object stays `DROP` behind the rising hand, it slipped out: same retry;
+- placing a tube in a rack hole (`place`): the hand carries the tube over the hole and moves
+  so that the tube's measured bottom is over the hole's centre (integral alignment, within
+  `HOLE_TOL`) and turns so that the tube's measured axis is vertical (within `TILT_TOL`),
+  then goes down slowly while still correcting both; if the hand goes down `STUCK`
+  more than the tube, the tube is caught on the plate: back up, align, try again. It lets go
+  once the tube's bottom is past `release_z` (in the second plate) and backs away.
 
 numpy only: runs in Isaac Sim's Python too.
 """
@@ -30,9 +36,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 try:
-    from kinematics import UrdfModel, rotation_error  # Isaac Sim: this folder on sys.path
+    from kinematics import UrdfModel, axis_angle, quat_matrix, rotation_error  # Isaac Sim: this folder on sys.path
 except ImportError:
-    from h2d_skill.sim.kinematics import UrdfModel, rotation_error
+    from h2d_skill.sim.kinematics import UrdfModel, axis_angle, quat_matrix, rotation_error
 
 CONTROL_DT = 1.0 / 30.0
 TOUCH_N = 0.2  # [N] a finger touches (the Dex5-1P sensor threshold is 10 g = 0.098 N)
@@ -44,8 +50,21 @@ SPEED = 0.25  # [m/s] of the grasp point's reference, far from the object
 SPEED_NEAR = 0.08  # [m/s] last approach and lift
 LIFT = 0.10  # [m]
 HOLD_TIME = 1.0  # [s]
+# Placing a tube in a rack hole (`place`):
+CLEAR = 0.008  # [m] tube bottom above the rack's top plate before going in
+HOLE_TOL = 0.0003  # [m] tube bottom to hole centre, horizontally, before going in
+HOLE_GAIN = 0.3  # integral gain of that alignment, per control period
+TILT_TOL = np.radians(0.5)  # tube axis to vertical, before going in (0.5 mm play in a 14 mm hole)
+TILT_GAIN = 0.3  # integral gain of the hand's rotation that keeps the tube vertical
+INSERT_SPEED = 0.015  # [m/s]
+STUCK = 0.004  # [m] hand gone down this much more than the tube: the tube is caught on the plate
+BACK_UP = 0.006  # [m]
+MAX_INSERTS = 4
+RETREAT = 0.06  # [m] hand back along the approach direction, then up, after letting go
 MAX_ATTEMPTS = 2
 DROP = 0.02  # [m] object behind the hand while lifting: it slipped out
+UNSTICK = 0.05  # [m] of the lift with the object kept upright, where it stood before closing
+UNSTICK_SPEED = 0.03  # [m/s]
 FINGERS = {1: "thumb", 2: "index", 3: "middle", 4: "ring", 5: "little"}
 
 
@@ -73,9 +92,15 @@ class Observation:
 
 
 class GraspController:
-    def __init__(self, urdf: str, config: dict, grasp_offset=(0.0, 0.0, 0.0), approach=(0.0, -0.12, 0.0)):
+    def __init__(self, urdf: str, config: dict, grasp_offset=(0.0, 0.0, 0.0), approach=(0.0, -0.12, 0.0),
+                 place: dict | None = None, in_hole: bool = False):
         """`config`: see model.lowcmd_config. `grasp_offset`: grasp point from the object's
-        origin, world frame. `approach`: the hand comes from this side of the object."""
+        origin, world frame. `approach`: the hand comes from this side of the object.
+        `place`: after lifting it, put the object (a tube: origin at its bottom) into a rack
+        hole: {"hole": [x, y] of its centre, "top_z": top of the rack's top plate,
+        "release_z": tube bottom height at which to let go} (world frame). `in_hole`: the
+        object stands in a rack hole: pulled out slowly, upright and centred (UNSTICK)."""
+        self.place, self.in_hole = place, in_hole
         self.kin = UrdfModel(urdf)
         self.cfg = config
         self.arm, self.other_arm = config["arm"], config["other_arm"]
@@ -173,7 +198,7 @@ class GraspController:
             return
         # The waypoints follow the object's measured pose every period.
         if self.waypoint == 3 and self._touching(obs):
-            self._start_closing()
+            self._start_closing(obs)
             return
         goal, speed = self._waypoints(obs.object_pose)[self.waypoint]
         if self._move(goal, speed):
@@ -184,25 +209,32 @@ class GraspController:
     def _touching(self, obs: Observation) -> bool:
         return any(v > TOUCH_N for v in obs.touch.values())
 
-    def _start_closing(self) -> None:
+    def _start_closing(self, obs: Observation | None = None) -> None:
         self.phase, self.t_phase = "close", self.t
+        if obs is not None:
+            self.start_xy = np.asarray(obs.object_pose[:2], dtype=float).copy()
         self.contact_at: dict[int, float] = {}
 
     def _align(self, obs: Observation, site: np.ndarray) -> None:
         # Hand already on the object: close where it is (pushing on toward the object's
         # moving pose would push it away, or over).
         if self._touching(obs):
-            self._start_closing()
+            self._start_closing(obs)
             return
         goal, _ = self._waypoints(obs.object_pose)[-1]
         self._move(goal, SPEED_NEAR)
         error = self.ref - site
         if np.linalg.norm(error) < ALIGN_TOL or self.t - self.t_phase > ALIGN_TIMEOUT:
-            self._start_closing()
+            self._start_closing(obs)
             return
         self.correction = np.clip(self.correction + 0.3 * error, -0.01, 0.01)
 
     def _close(self, obs: Observation, site: np.ndarray) -> None:
+        if self.in_hole:
+            # The closing fingers pull the object to where they hold it in the hand; held by
+            # its hole, it is pushed against the hole's wall instead. The hand moves so that
+            # the object stays where it stood: the hand comes to the object.
+            self.ref[:2] += HOLE_GAIN * (self.start_xy - np.asarray(obs.object_pose[:2], dtype=float))
         rate = CONTROL_DT / CLOSE_TIME
         for f in FINGERS:
             if f not in self.contact_at and obs.touch.get(f, 0.0) > TOUCH_N:
@@ -252,13 +284,91 @@ class GraspController:
     def _lift(self, obs: Observation, site: np.ndarray) -> None:
         if self._dropped(obs):
             return
-        if self._move(self.grasped_at + [0, 0, LIFT], SPEED_NEAR):
+        # First centimetres, slowly: keep the object upright and where it stood before the hand
+        # closed. Pulled out of a rack hole tilted or pushed sideways, a tube jams between the
+        # two plates.
+        speed = SPEED_NEAR
+        if self.in_hole and obs.object_pose[2] - self.object_at[2] < UNSTICK:
+            self.ref[:2] += HOLE_GAIN * (self.start_xy - np.asarray(obs.object_pose[:2], dtype=float))
+            self._straighten(obs, TILT_GAIN)
+            speed = UNSTICK_SPEED
+        if self._move(np.array([self.ref[0], self.ref[1], self.grasped_at[2] + LIFT]), speed):
             self.phase, self.t_phase = "hold", self.t
 
     def _hold(self, obs: Observation, site: np.ndarray) -> None:
         if self._dropped(obs):
             return
         if self.t - self.t_phase >= HOLD_TIME:
+            self.phase = "carry" if self.place else "done"
+            self.inserts = 0
+
+    # --- placing in a rack hole: everything on the measured position of the tube's bottom ---
+    def _bottom(self, obs: Observation) -> np.ndarray:
+        return np.asarray(obs.object_pose[:3], dtype=float)
+
+    def _tilt(self, obs: Observation) -> np.ndarray:
+        """Rotation vector from the tube's axis to vertical."""
+        axis = quat_matrix(obs.object_pose[3:7])[:, 2]
+        return np.cross(axis, [0.0, 0.0, 1.0])
+
+    def _straighten(self, obs: Observation, gain: float) -> float:
+        """Turns the hand (about the grasp point) to bring the tube upright; returns the tilt."""
+        tilt = self._tilt(obs)
+        angle = float(np.linalg.norm(tilt))
+        if angle > 1e-6:
+            self.rot = axis_angle(tilt / angle, gain * np.arcsin(min(angle, 1.0))) @ self.rot
+        return angle
+
+    def _carry(self, obs: Observation, site: np.ndarray) -> None:
+        """Over the hole at the carrying height, then down to CLEAR above the top plate."""
+        offset = site - self._bottom(obs)  # where the hand holds the tube
+        hole = np.array(self.place["hole"], dtype=float)
+        above = np.array([*hole, self.place["top_z"] + CLEAR]) + offset
+        if np.linalg.norm(above[:2] - self.ref[:2]) > 0.002:
+            self._move(np.array([above[0], above[1], self.ref[2]]), SPEED_NEAR)
+        elif self._move(above, SPEED_NEAR):
+            self.phase, self.t_phase, self.aligned = "align_hole", self.t, 0
+
+    def _align_hole(self, obs: Observation, site: np.ndarray) -> None:
+        tilt = self._straighten(obs, TILT_GAIN)
+        error = np.array(self.place["hole"]) - self._bottom(obs)[:2]
+        self.ref[:2] += HOLE_GAIN * error
+        self.aligned = self.aligned + 1 if np.linalg.norm(error) < HOLE_TOL and tilt < TILT_TOL else 0
+        if self.aligned >= 3 or self.t - self.t_phase > ALIGN_TIMEOUT:
+            self.phase = "insert"
+            self.inserts += 1
+            self.insert_from = (self.ref[2], self._bottom(obs)[2])
+
+    def _insert(self, obs: Observation, site: np.ndarray) -> None:
+        bottom = self._bottom(obs)
+        if bottom[2] < self.place["release_z"]:
+            self.phase, self.t_phase = "release", self.t
+            return
+        hand_down = self.insert_from[0] - self.ref[2]
+        tube_down = self.insert_from[1] - bottom[2]
+        if hand_down - tube_down > STUCK:  # caught on the edge of a hole: back up, align again
+            self.ref[2] += BACK_UP
+            if self.inserts >= MAX_INSERTS:
+                self.phase = "failed"
+            else:
+                self.phase, self.t_phase, self.aligned = "align_hole", self.t, 0
+            return
+        self._straighten(obs, 0.5 * TILT_GAIN)
+        self.ref[:2] += 0.5 * HOLE_GAIN * (np.array(self.place["hole"]) - bottom[:2])
+        self.ref[2] -= INSERT_SPEED * CONTROL_DT
+
+    def _release(self, obs: Observation, site: np.ndarray) -> None:
+        rate = CONTROL_DT / CLOSE_TIME
+        for f in FINGERS:
+            self.closure[f] = max(0.0, self.closure[f] - rate)
+        if all(c == 0.0 for c in self.closure.values()) and self.t - self.t_phase > CLOSE_TIME + 0.3:
+            self.phase, self.retreat_from = "retreat", self.ref.copy()
+
+    def _retreat(self, obs: Observation, site: np.ndarray) -> None:
+        back = self.retreat_from + self.approach / np.linalg.norm(self.approach) * RETREAT
+        if np.linalg.norm(self.ref[:2] - back[:2]) > 1e-6:
+            self._move(back, SPEED_NEAR)
+        elif self._move(back + [0, 0, 0.08], SPEED_NEAR):
             self.phase = "done"
 
     def _done(self, obs: Observation, site: np.ndarray) -> None:

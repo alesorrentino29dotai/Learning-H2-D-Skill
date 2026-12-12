@@ -73,3 +73,15 @@ def test_closed_loop_grasp_follows_the_object(urdf, kind, offset):
     assert result["lift_m"] > 0.08
     assert result["upright"] > 0.95
     assert max(e["site_error_mm"] for e in log if e["phase"] == "hold") < 5.0
+
+
+@pytest.mark.parametrize(("pick", "hole"), [((0, 6), (0, 2)), ((0, 8), (0, 6)), ((0, 6), (0, 6))])
+def test_tube_from_one_rack_hole_into_another(urdf, pick, hole):
+    """13x100 tube taken out of its hole and put into another (or back into its own): it ends
+    upright, on the rack's base, centred in the hole within 1 mm."""
+    import grasp_mujoco
+
+    result, _, _, _, _ = grasp_mujoco.run("rack", render=False, urdf=urdf, pick=pick, hole=hole)
+    assert result["phase"] == "done"
+    assert result["in_hole"], result
+    assert result["upright"] > 0.99

@@ -2,6 +2,13 @@
 
     uv run python isaac/grasp_mujoco.py isaac/build/grasp_tube tube
     uv run python isaac/grasp_mujoco.py isaac/build/grasp_can can
+    uv run python isaac/grasp_mujoco.py isaac/build/grasp_rack rack   # from a rack hole to another
+
+Scenes `tube` and `can`: as record_reference.py, the object standing on the table. Scene
+`rack`: the D13 rack with tubes in its three back rows and one 13x100 SST tube in the front
+row, hole (0, 6); the hand takes it out and puts it into hole (0, 2) of the same row. The
+front row and the row behind it are otherwise empty: the Dex5 wraps a tube from the side and
+its fingers reach about 4 cm behind it, so they need that room.
 
 Same scenes as record_reference.py. Writes:
 - `scene.json`: the scene, for grasp_isaac.py to build the same one;
@@ -23,7 +30,7 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import imageio.v3 as iio
 import mujoco
 import numpy as np
-from record_reference import OBJECTS, SIDE, build, camera_position
+from record_reference import OBJECTS, SEED, SIDE, build, camera_position
 
 from h2d_skill.sim import constants as C
 from h2d_skill.sim import labware as L
@@ -33,18 +40,65 @@ from h2d_skill.sim.lowcmd_mujoco import MujocoRobot
 
 URDF = Path(__file__).parent / "build" / "h2d_dex5" / "h2d_dex5.urdf"
 MAX_TIME = 20.0  # s
+RACK = {
+    # Rack closer to the robot than in record_reference.py: with the hand level, the right arm
+    # reaches the grasp point up to about x = 0.55 m.
+    "position": (0.45, -0.05), "pick": (0, 6), "place": (0, 2), "tube": "sst_13x100",
+    # Grasp point from the tube's bottom: high enough for the whole hand to stay above the
+    # rack (45 mm), and 9 / 29 mm off the tube's axis so that the tube already sits where the
+    # closed fingers hold it, against the palm (on the table they drag it there).
+    "grasp_offset": (0.009, 0.029, 0.102), "grasp": "tube",
+    "camera": {"lookat": [0.44, -0.09, 1.0], "distance": 0.6, "azimuth": 150.0, "elevation": -20.0, "fovy": 45.0},
+}
+MAX_TIME_RACK = 40.0  # s
 
 
 def grasp_offset(kind: str) -> tuple[float, float, float]:
     """Grasp point from the object's origin (the tube's is its bottom, the can's its centre)."""
+    if kind == "rack":
+        return RACK["grasp_offset"]
     return (0.0, 0.0, OBJECTS["tube"]["height"]) if kind == "tube" else (0.0, 0.0, 0.0)
 
 
-def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path = URDF):
+def build_rack(pick=None, hole=None, seed: int = SEED):
+    """Model, picked tube's name, placed objects, and the controller's `place` target.
+    `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in."""
+    import warnings
+
+    pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
+    rack_pos = np.array([*RACK["position"], M.TABLE_TOP_Z])
+    layout = {rc: kind for rc, kind in L.demo_layout().items() if rc[0] >= 3}
+    rack, tubes = L.rack_with_tubes(layout, seed=seed)
+    spec = L.TUBES[RACK["tube"]]
+    volume = spec.draw_volume * np.random.default_rng(seed + 3).uniform(*L.FILL_RANGE)
+    centers = L.RACK_D13.hole_centers()
+    pick = centers[pick[0] * L.RACK_D13.cols + pick[1]]
+    hole = centers[hole_rc[0] * L.RACK_D13.cols + hole_rc[1]]
+    placed = [(rack, rack_pos)] + [(o, rack_pos + rel) for o, rel in tubes]
+    placed.append((L.tube(spec, "tube_target", volume), rack_pos + [pick[0], pick[1], L.RACK_D13.plate]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        spec_m = M.build_spec("tabletop", hands="dex5")
+        for obj, pos in placed:
+            L.add_mujoco(spec_m, obj, pos)
+        m = spec_m.compile()
+    place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
+             # bottom 6 mm into the top plate's hole: from there the hole guides the falling tube
+             "release_z": float(rack_pos[2] + L.RACK_D13.size[2] - 0.006)}
+    return m, "tube_target", placed, place
+
+
+def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path = URDF,
+        pick=None, hole=None, seed: int = SEED):
     """Returns the result, the log and the video frames. `offset`: the object is moved by
-    this much (m, x y) from the scene's position, without telling the controller."""
-    cfg_obj = OBJECTS[kind]
-    m, body, placed = build(kind)
+    this much (m, x y) from the scene's position, without telling the controller. Scene
+    `rack`: `pick` / `hole` (row, col), `seed` of the liquid volumes."""
+    if kind == "rack":
+        cfg_obj = RACK
+        m, body, placed, place = build_rack(pick, hole, seed)
+    else:
+        cfg_obj, place = OBJECTS[kind], None
+        m, body, placed = build(kind)
     m.vis.global_.fovy = cfg_obj["camera"]["fovy"]
     d = mujoco.MjData(m)
     obj_q = m.joint(f"{body}_free").qposadr[0]
@@ -57,7 +111,7 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     mujoco.mj_forward(m, d)
     config = M.lowcmd_config(SIDE, cfg_obj["grasp"])
     robot = MujocoRobot(m, d, config, body)
-    controller = GraspController(str(urdf), config, grasp_offset(kind))
+    controller = GraspController(str(urdf), config, grasp_offset(kind), place=place, in_hole=kind == "rack")
     substeps = round(1.0 / (C.FPS * M.TIMESTEP))
     renderer = mujoco.Renderer(m, 480, 640) if render else None
     view = mujoco.MjvCamera()
@@ -65,7 +119,7 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     view.distance, view.azimuth, view.elevation = (cfg_obj["camera"][k] for k in ("distance", "azimuth", "elevation"))
     start_z = float(d.qpos[obj_q + 2])
     frames, poses = [], []
-    while not controller.finished and d.time < MAX_TIME:
+    while not controller.finished and d.time < (MAX_TIME_RACK if place else MAX_TIME):
         robot.apply(controller.step(robot.observe()))
         robot.step(substeps)
         poses.append([round(float(v), 5) for v in d.qpos[obj_q:obj_q + 7]])
@@ -78,10 +132,17 @@ def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path =
     result = {"simulator": "mujoco", "object": kind, "phase": controller.phase, "attempts": controller.attempt,
               "time_s": round(d.time, 2), "lift_m": round(float(d.qpos[obj_q + 2] - start_z), 3),
               "upright": round(float(d.xmat[m.body(body).id][8]), 3), "touch_n": last["touch"]}
+    if place:
+        bottom = d.qpos[obj_q:obj_q + 3]
+        result["hole_error_mm"] = round(1000 * float(np.linalg.norm(bottom[:2] - place["hole"])), 2)
+        result["bottom_above_base_mm"] = round(1000 * float(bottom[2] - M.TABLE_TOP_Z - L.RACK_D13.plate), 2)
+        result["in_hole"] = result["hole_error_mm"] < 1.0 and result["bottom_above_base_mm"] < 5.0
+        result["inserts"] = getattr(controller, "inserts", 0)
     scene = {
         "table": {"center": [*M.TABLE_CENTER_XY, M.TABLE_TOP_Z - M.TABLE_HALF[2]], "half_size": list(M.TABLE_HALF)},
         "floor_z": M.FLOOR_Z, "camera": {**cfg_obj["camera"], "position": camera_position(cfg_obj["camera"])},
         "target": body, "pet_ior": L.PET_IOR, "kind": kind, "grasp_offset": list(grasp_offset(kind)),
+        "place": place, "base_z": M.TABLE_TOP_Z + L.RACK_D13.plate,
         "object_start": [round(float(v), 6) for v in poses[0]] if poses else None,
     }
     if kind == "can":
