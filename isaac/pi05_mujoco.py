@@ -54,31 +54,33 @@ def resize_with_pad(image: np.ndarray, size: int = SIZE) -> np.ndarray:
 class ReplayPolicy:
     """A recorded demonstration's actions, served in chunks as a policy server would."""
 
-    def __init__(self, actions: np.ndarray, horizon: int = 15):
-        self.actions, self.horizon, self.frame = actions, horizon, 0
+    def __init__(self, actions: np.ndarray, positions: bool, open_loop: int, horizon: int = 16):
+        self.actions, self.positions, self.open_loop, self.horizon, self.frame = actions, positions, open_loop, horizon, 0
 
     def infer(self, request: dict) -> dict:
         chunk = self.actions[self.frame:self.frame + self.horizon]
-        if len(chunk) < self.horizon:  # past the end: hold still, gripper as last
-            rest = np.zeros((self.horizon - len(chunk), 8), np.float32)
-            rest[:, 7] = self.actions[-1, 7]
+        if len(chunk) < self.horizon:  # past the end: hold still (last target / zero velocity), gripper as last
+            rest = np.repeat(self.actions[-1:], self.horizon - len(chunk), axis=0)
+            if not self.positions:
+                rest[:, :7] = 0.0
             chunk = np.concatenate([chunk, rest]) if len(chunk) else rest
-        self.frame += OPEN_LOOP
+        self.frame += self.open_loop
         return {"actions": chunk}
 
 
-def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, max_time: float = T.MAX_TIME) -> dict:
+def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, max_time: float = T.MAX_TIME,
+            positions: bool = False, open_loop: int = OPEN_LOOP) -> dict:
     scene = T.Scene(spec)
     prompt = T.prompt(spec)
     q = scene.robot.observe().q
-    motors = T.DroidMotors(scene, q)
+    motors = T.DroidMotors(scene, q, positions)
     font = ImageFont.load_default(size=14)
-    chunk, used, latencies, frames, tick = None, OPEN_LOOP, [], [], 0
+    chunk, used, latencies, frames, tick = None, open_loop, [], [], 0
     while scene.d.time < max_time:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
             ext, wrist = scene.views(obs.q)
-            if used >= OPEN_LOOP:
+            if used >= open_loop:
                 joints, grip = scene.state(obs.q, motors.closure)
                 request = {"observation/exterior_image_1_left": resize_with_pad(ext),
                            "observation/wrist_image_left": resize_with_pad(wrist),
@@ -117,18 +119,24 @@ def main() -> None:
     parser.add_argument("--videos", type=int, default=3)
     parser.add_argument("--replay", type=Path, help="directory of recorded demonstrations")
     parser.add_argument("--drop-still", action="store_true", help="replay without the waits (h2d_openpi.moving)")
+    parser.add_argument("--actions", choices=["velocity", "position"], default="velocity",
+                        help="what the policy (or the replayed demo) outputs: joint velocities or joint positions")
+    parser.add_argument("--open-loop", type=int, default=OPEN_LOOP, help="actions run from each chunk before asking again")
     args = parser.parse_args()
+    positions = args.actions == "position"
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
     if args.replay:
         recorded = [json.loads(line) for line in open(args.replay / "episodes.jsonl")]
         recorded = [r for r in recorded if r.get("kept")][:args.episodes]
         for r in recorded:
-            actions = np.load(args.replay / f"episode_{r['index']:04d}.npz")["actions"]
+            demo = np.load(args.replay / f"episode_{r['index']:04d}.npz")
+            actions = demo["position_actions" if positions else "actions"]
             if args.drop_still:
-                actions = actions[moving(actions)]
-            res = episode(ReplayPolicy(actions), r["spec"], r["index"], args.out, len(results) < args.videos,
-                          "replay of the scripted demo", max_time=len(actions) / T.POLICY_HZ + 1.0)
+                actions = actions[moving(demo["actions"])]
+            res = episode(ReplayPolicy(actions, positions, args.open_loop), r["spec"], r["index"], args.out,
+                          len(results) < args.videos, "replay of the scripted demo",
+                          max_time=len(actions) / T.POLICY_HZ + 1.0, positions=positions, open_loop=args.open_loop)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "touched_others", "time_s")}), flush=True)
             results.append(res)
     else:
@@ -137,7 +145,8 @@ def main() -> None:
         policy = PolicyClient(args.server)
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
-            res = episode(policy, T.sample_spec(rng), i, args.out, i < args.videos, args.label)
+            res = episode(policy, T.sample_spec(rng), i, args.out, i < args.videos, args.label,
+                          positions=positions, open_loop=args.open_loop)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "touched_others", "time_s")}), flush=True)
             results.append(res)
         policy.close()

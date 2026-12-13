@@ -139,9 +139,12 @@ class Scene:
 
 
 class DroidMotors:
-    """Joint velocity + gripper position actions to motor commands, as described above."""
+    """Joint velocity + gripper position actions to motor commands, as described above.
+    `positions`: the actions are absolute joint targets instead (openpi's recommended joint
+    position actions; the server turns its delta actions back into absolute ones)."""
 
-    def __init__(self, scene: Scene, q: dict):
+    def __init__(self, scene: Scene, q: dict, positions: bool = False):
+        self.positions = positions
         cfg, kin = scene.config, scene.kin
         self.cfg, self.kin = cfg, kin
         self.arm, self.other, self.hand = cfg["arm"], cfg["other_arm"], cfg["hand_driven"]
@@ -152,7 +155,8 @@ class DroidMotors:
         self.closure = 0.0
 
     def act(self, action: np.ndarray) -> None:
-        self.target = np.clip(self.target + np.asarray(action[:7]) / POLICY_HZ, self.lo, self.hi)
+        arm = np.asarray(action[:7])
+        self.target = np.clip(arm if self.positions else self.target + arm / POLICY_HZ, self.lo, self.hi)
         self.closure = float(np.clip(action[7], 0.0, 1.0))
 
     def commands(self, q: dict) -> dict[str, MotorCmd]:

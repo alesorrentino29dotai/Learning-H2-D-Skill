@@ -13,6 +13,9 @@ openpi's config table at start.
     $D norm_stats                   # of our state and actions (the H2-D's joints are not a Franka's)
     $D train --exp-name lora_v1 [--steps 10000]
     $D serve --exp-name lora_v1 --step 9999    # (-p 8000:8000) policy server for pi05_mujoco.py
+    # joint position actions (v4): --actions position on every command, demos recorded with
+    # record_pinch_demos.py (position_actions), the client run with --actions position
+    $D train --actions position --exp-name lora_v4 --steps 20000 --keep 4000
 
 The model is pi05_droid's (pi0.5, action horizon 15) with LoRA adapters on the PaliGemma
 2B backbone and the 300M action expert; the base weights are frozen, no EMA (openpi's LoRA
@@ -29,9 +32,18 @@ import runpy
 import shutil
 import sys
 
-REPO_ID = "h2d/rack_pinch"
-CONFIG = "pi05_h2d_rack_lora"
-BASE = "/cache/openpi-assets/checkpoints/pi05_droid"
+# Two action spaces, one LoRA config each:
+# - velocity (v1-v3): DROID's joint velocities, from pi05_droid, as that checkpoint was trained;
+# - position (v4): joint position targets, delta to the state for the arm, absolute gripper,
+#   from pi05_base. openpi's DROID recipe: "we do not recommend training with joint velocity
+#   actions and instead use joint position actions" (examples/droid/README_train.md), and its
+#   position fine-tune (pi05_full_droid_finetune) starts from pi05_base, horizon 16.
+VARIANTS = {
+    "velocity": {"config": "pi05_h2d_rack_lora", "repo_id": "h2d/rack_pinch", "horizon": 15, "delta": False,
+                 "weights": "/cache/openpi-assets/checkpoints/pi05_droid/params", "key": "actions"},
+    "position": {"config": "pi05_h2d_rack_pos_lora", "repo_id": "h2d/rack_pinch_pos", "horizon": 16, "delta": True,
+                 "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions"},
+}
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
 
@@ -50,50 +62,55 @@ def moving(actions):
     return (np.linalg.norm(actions[:, :7], axis=1) >= STILL) | gripper_change
 
 
-def register(steps: int = 10_000, batch: int = 32) -> None:
+def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
     from openpi import transforms as T
     from openpi.models import pi0_config
     from openpi.policies import droid_policy
     from openpi.training import config as C
     from openpi.training import weight_loaders
 
-    @dataclasses.dataclass(frozen=True)
-    class H2DRackData(C.DataConfigFactory):
-        def create(self, assets_dirs, model_config):
-            repack = T.Group(inputs=[T.RepackTransform({
-                "observation/exterior_image_1_left": "exterior_image_1_left",
-                "observation/wrist_image_left": "wrist_image_left",
-                "observation/joint_position": "joint_position",
-                "observation/gripper_position": "gripper_position",
-                "actions": "actions", "prompt": "prompt"})])
-            data = T.Group(inputs=[droid_policy.DroidInputs(model_type=model_config.model_type)],
-                           outputs=[droid_policy.DroidOutputs()])
-            return dataclasses.replace(self.create_base_config(assets_dirs, model_config), repack_transforms=repack,
-                                       data_transforms=data, model_transforms=C.ModelTransformFactory()(model_config))
+    for v in VARIANTS.values():
+        @dataclasses.dataclass(frozen=True)
+        class H2DRackData(C.DataConfigFactory):
+            delta: bool = False
 
-    model = pi0_config.Pi0Config(pi05=True, action_horizon=15, paligemma_variant="gemma_2b_lora",
-                                 action_expert_variant="gemma_300m_lora")
-    cfg = C.TrainConfig(
-        name=CONFIG, model=model,
-        data=H2DRackData(repo_id=REPO_ID, base_config=C.DataConfig(prompt_from_task=True)),
-        weight_loader=weight_loaders.CheckpointWeightLoader(f"{BASE}/params"),
-        freeze_filter=model.get_freeze_filter(), ema_decay=None,
-        num_train_steps=steps, batch_size=batch, num_workers=8,
-        assets_base_dir=str(WORK / "openpi_assets"), checkpoint_base_dir=str(WORK / "openpi_checkpoints"),
-        save_interval=2000, keep_period=2000, log_interval=50, wandb_enabled=False)
-    C._CONFIGS_DICT[CONFIG] = cfg  # noqa: SLF001 - openpi has no public registry
+            def create(self, assets_dirs, model_config):
+                repack = T.Group(inputs=[T.RepackTransform({
+                    "observation/exterior_image_1_left": "exterior_image_1_left",
+                    "observation/wrist_image_left": "wrist_image_left",
+                    "observation/joint_position": "joint_position",
+                    "observation/gripper_position": "gripper_position",
+                    "actions": "actions", "prompt": "prompt"})])
+                inputs, outputs = [droid_policy.DroidInputs(model_type=model_config.model_type)], [droid_policy.DroidOutputs()]
+                if self.delta:  # arm joints as delta to the state, gripper absolute (openpi's ALOHA / DROID position recipes)
+                    mask = T.make_bool_mask(7, -1)
+                    inputs, outputs = [*inputs, T.DeltaActions(mask)], [T.AbsoluteActions(mask), *outputs]
+                data = T.Group(inputs=inputs, outputs=outputs)
+                return dataclasses.replace(self.create_base_config(assets_dirs, model_config), repack_transforms=repack,
+                                           data_transforms=data, model_transforms=C.ModelTransformFactory()(model_config))
+
+        model = pi0_config.Pi0Config(pi05=True, action_horizon=v["horizon"], paligemma_variant="gemma_2b_lora",
+                                     action_expert_variant="gemma_300m_lora")
+        C._CONFIGS_DICT[v["config"]] = C.TrainConfig(  # noqa: SLF001 - openpi has no public registry
+            name=v["config"], model=model,
+            data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"]),
+            weight_loader=weight_loaders.CheckpointWeightLoader(v["weights"]),
+            freeze_filter=model.get_freeze_filter(), ema_decay=None,
+            num_train_steps=steps, batch_size=batch, num_workers=8,
+            assets_base_dir=str(WORK / "openpi_assets"), checkpoint_base_dir=str(WORK / "openpi_checkpoints"),
+            save_interval=2000, keep_period=keep, log_interval=50, wandb_enabled=False)
 
 
-def convert(demos: pathlib.Path) -> None:
+def convert(demos: pathlib.Path, variant: dict) -> None:
     import numpy as np
     from lerobot.common.datasets.lerobot_dataset import HF_LEROBOT_HOME, LeRobotDataset
 
-    out = HF_LEROBOT_HOME / REPO_ID
+    out = HF_LEROBOT_HOME / variant["repo_id"]
     if out.exists():
         shutil.rmtree(out)
     image = {"dtype": "image", "shape": (180, 320, 3), "names": ["height", "width", "channel"]}
     dataset = LeRobotDataset.create(
-        repo_id=REPO_ID, robot_type="h2d_dex5", fps=15, image_writer_threads=10, image_writer_processes=5,
+        repo_id=variant["repo_id"], robot_type="h2d_dex5", fps=15, image_writer_threads=10, image_writer_processes=5,
         features={"exterior_image_1_left": image, "wrist_image_left": image,
                   "joint_position": {"dtype": "float32", "shape": (7,), "names": ["joint_position"]},
                   "gripper_position": {"dtype": "float32", "shape": (1,), "names": ["gripper_position"]},
@@ -103,9 +120,9 @@ def convert(demos: pathlib.Path) -> None:
     for r in kept:
         with np.load(demos / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
-            ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
-                                      "actions")}
-        for i in np.flatnonzero(moving(ep["actions"])):
+            ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position")}
+            ep["actions"], velocity = npz[variant["key"]], npz["actions"]
+        for i in np.flatnonzero(moving(velocity)):
             dataset.add_frame({k: v[i] for k, v in ep.items()} | {"task": task})
         dataset.save_episode()
     print(f"RESULT {{\"episodes\": {len(kept)}, \"frames\": {dataset.num_frames}}}")
@@ -120,10 +137,14 @@ def main() -> None:
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--step", type=int, help="checkpoint to serve")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--actions", choices=list(VARIANTS), default="velocity")
+    parser.add_argument("--keep", type=int, default=2000, help="keep every n-th step's checkpoint")
     args = parser.parse_args()
+    variant = VARIANTS[args.actions]
+    CONFIG = variant["config"]
     if args.command == "convert":
-        return convert(args.demos)
-    register(args.steps, args.batch)
+        return convert(args.demos, variant)
+    register(args.steps, args.batch, args.keep)
     sys.path.insert(0, "/app")
     if args.command == "norm_stats":
         from scripts import compute_norm_stats

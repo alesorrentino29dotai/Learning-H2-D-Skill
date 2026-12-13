@@ -2,25 +2,28 @@
 # Evaluates every checkpoint of a LoRA run (h2d_openpi.py) with pi05_mujoco.py, on the same
 # 52 episodes as the zero-shot baseline (4 clients x 13, spec seeds 1000..1003).
 #   isaac/eval_checkpoints.sh lora_v1 [step ...]      (from the repo root, rbsn-ws reachable as rbsn-ws)
+#   ACTIONS=position OPEN_LOOP=8 isaac/eval_checkpoints.sh lora_v4    (joint position run, h2d_openpi.py)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
 set -u
 EXP=$1; shift
-CKPT=h2d/isaac_work/openpi_checkpoints/pi05_h2d_rack_lora/$EXP
+ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
+CONFIG=$([ "$ACTIONS" = position ] && echo pi05_h2d_rack_pos_lora || echo pi05_h2d_rack_lora)
+CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
-    DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --exp-name $EXP --step $step >/dev/null"
+    DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
   until ssh rbsn-ws "docker logs h2d_serve 2>&1 | grep -q 'server listening' || ! docker ps -q -f name=h2d_serve | grep -q ."; do sleep 10; done
   ssh rbsn-ws "docker ps -q -f name=h2d_serve | grep -q ." || { echo "$step: server failed"; ssh rbsn-ws "docker logs h2d_serve 2>&1 | tail -5"; continue; }
   ssh -N -L 8000:localhost:8000 rbsn-ws & tunnel=$!
   sleep 3
   for s in 0 1 2 3; do
     PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes 13 --seed $((1000 + s)) \
-      --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
+      --actions $ACTIONS --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")
   kill $tunnel
