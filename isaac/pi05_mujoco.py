@@ -76,9 +76,16 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
     motors = T.DroidMotors(scene, q, positions)
     font = ImageFont.load_default(size=14)
     chunk, used, latencies, frames, tick = None, open_loop, [], [], 0
+    cap = scene.m.geom("tube_target_cap").id
+    point = np.array(scene.config["site_point"])
+    nearest = (np.inf, np.inf)  # closest the pinch point came to the target tube's cap: 3D, horizontal (m)
     while scene.d.time < max_time:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
+            pose = scene.kin.fk(obs.q)[scene.config["site_link"]]
+            gap = pose[:3, :3] @ point + pose[:3, 3] - scene.d.geom_xpos[cap]
+            if np.linalg.norm(gap) < nearest[0]:
+                nearest = (float(np.linalg.norm(gap)), float(np.linalg.norm(gap[:2])))
             ext, wrist = scene.views(obs.q)
             if used >= open_loop:
                 joints, grip = scene.state(obs.q, motors.closure)
@@ -101,6 +108,7 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
         scene.step(motors.commands(obs.q))
         tick += 1
     result = {"episode": index, "spec": spec, "prompt": prompt, **scene.result(), "queries": len(latencies),
+              "nearest_cap_mm": round(1000 * nearest[0], 1), "nearest_cap_xy_mm": round(1000 * nearest[1], 1),
               "latency_ms": round(1000 * float(np.median(latencies)), 1) if latencies else None}
     result["success"] = bool(result["in_hole"] and not result["touched_others"])
     if video and frames:
@@ -137,7 +145,7 @@ def main() -> None:
             res = episode(ReplayPolicy(actions, positions, args.open_loop), r["spec"], r["index"], args.out,
                           len(results) < args.videos, "replay of the scripted demo",
                           max_time=len(actions) / T.POLICY_HZ + 1.0, positions=positions, open_loop=args.open_loop)
-            print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "touched_others", "time_s")}), flush=True)
+            print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)
     else:
         from h2d_skill.sim.pi_client import PolicyClient
@@ -147,7 +155,7 @@ def main() -> None:
         for i in range(args.episodes):
             res = episode(policy, T.sample_spec(rng), i, args.out, i < args.videos, args.label,
                           positions=positions, open_loop=args.open_loop)
-            print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "touched_others", "time_s")}), flush=True)
+            print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)
         policy.close()
     n = max(len(results), 1)

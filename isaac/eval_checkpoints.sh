@@ -34,6 +34,9 @@ rs = [r for f in sorted(glob.glob(f"{sys.argv[1]}/s*/results.json")) for r in js
 n = len(rs)
 s = {"step": int(sys.argv[2]), "episodes": n, "success": sum(r["success"] for r in rs), "in_hole": sum(r["in_hole"] for r in rs),
      "picked": sum(r["picked"] for r in rs), "clean": sum(not r["touched_others"] for r in rs)}
+near = sorted(r["nearest_cap_mm"] for r in rs if "nearest_cap_mm" in r)
+if near:  # closest the pinch point came to the target cap: median, and episodes within 1 cm
+    s |= {"nearest_cap_mm_median": near[len(near) // 2], "within_10mm": sum(d <= 10 for d in near)}
 json.dump(s, open(f"{sys.argv[1]}/summary.json", "w"))
 print("RESULT " + json.dumps(s), flush=True)
 EOF
