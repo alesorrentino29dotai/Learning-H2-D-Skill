@@ -66,8 +66,23 @@ def moving(actions):
     return (np.linalg.norm(actions[:, :7], axis=1) >= STILL) | gripper_change
 
 
+@dataclasses.dataclass(frozen=True)
+class TouchInputs:
+    """DROID's inputs, then the touch appended to the state. At module level: the data loader's
+    worker processes receive the transforms pickled."""
+
+    model_type: object = None
+
+    def __call__(self, data: dict) -> dict:
+        import numpy as np
+        from openpi.policies import droid_policy
+
+        out = droid_policy.DroidInputs(model_type=self.model_type)(data)
+        out["state"] = np.concatenate([out["state"], np.asarray(data["observation/tactile"], np.float32)])
+        return out
+
+
 def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
-    import numpy as np
     from openpi import transforms as T
     from openpi.models import pi0_config
     from openpi.policies import droid_policy
@@ -75,16 +90,6 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
     from openpi.training import weight_loaders
 
     for v in VARIANTS.values():
-        @dataclasses.dataclass(frozen=True)
-        class TouchInputs(T.DataTransformFn):
-            """DROID's inputs, then the touch appended to the state."""
-            model_type: object = None
-
-            def __call__(self, data: dict) -> dict:
-                out = droid_policy.DroidInputs(model_type=self.model_type)(data)
-                out["state"] = np.concatenate([out["state"], np.asarray(data["observation/tactile"], np.float32)])
-                return out
-
         @dataclasses.dataclass(frozen=True)
         class H2DRackData(C.DataConfigFactory):
             delta: bool = False
