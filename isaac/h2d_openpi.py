@@ -33,6 +33,21 @@ REPO_ID = "h2d/rack_pinch"
 CONFIG = "pi05_h2d_rack_lora"
 BASE = "/cache/openpi-assets/checkpoints/pi05_droid"
 WORK = pathlib.Path("/work")
+STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
+
+
+def moving(actions):
+    """Frames of a demonstration that are not waits: the arm moves or the gripper command changes.
+
+    The scripted controller pauses (hand pre-shaped above the rack, fingers settling). A policy
+    trained on those frames sees a still scene, learns to stay still there and never leaves it:
+    LoRA v1 stopped above the rack in every episode. Replayed without them, the demonstrations
+    still succeed (pi05_mujoco.py --replay --drop-still).
+    """
+    import numpy as np
+
+    gripper_change = np.abs(np.diff(actions[:, 7], prepend=actions[0, 7])) > 1e-3
+    return (np.linalg.norm(actions[:, :7], axis=1) >= STILL) | gripper_change
 
 
 def register(steps: int = 10_000, batch: int = 32) -> None:
@@ -90,7 +105,7 @@ def convert(demos: pathlib.Path) -> None:
             task = str(npz["prompt"])
             ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
                                       "actions")}
-        for i in range(len(ep["actions"])):
+        for i in np.flatnonzero(moving(ep["actions"])):
             dataset.add_frame({k: v[i] for k, v in ep.items()} | {"task": task})
         dataset.save_episode()
     print(f"RESULT {{\"episodes\": {len(kept)}, \"frames\": {dataset.num_frames}}}")

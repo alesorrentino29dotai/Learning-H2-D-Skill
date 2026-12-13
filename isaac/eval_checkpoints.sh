@@ -1,0 +1,37 @@
+#!/bin/bash
+# Evaluates every checkpoint of a LoRA run (h2d_openpi.py) with pi05_mujoco.py, on the same
+# 52 episodes as the zero-shot baseline (4 clients x 13, spec seeds 1000..1003).
+#   isaac/eval_checkpoints.sh lora_v1 [step ...]      (from the repo root, rbsn-ws reachable as rbsn-ws)
+# For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
+# Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
+set -u
+EXP=$1; shift
+CKPT=h2d/isaac_work/openpi_checkpoints/pi05_h2d_rack_lora/$EXP
+STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
+cd "$(dirname "$0")"
+for step in $STEPS; do
+  out=build/eval_${EXP}_$step
+  [ -f $out/summary.json ] && { echo "$step done already"; continue; }
+  ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
+    DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --exp-name $EXP --step $step >/dev/null"
+  until ssh rbsn-ws "docker logs h2d_serve 2>&1 | grep -q 'server listening' || ! docker ps -q -f name=h2d_serve | grep -q ."; do sleep 10; done
+  ssh rbsn-ws "docker ps -q -f name=h2d_serve | grep -q ." || { echo "$step: server failed"; ssh rbsn-ws "docker logs h2d_serve 2>&1 | tail -5"; continue; }
+  ssh -N -L 8000:localhost:8000 rbsn-ws & tunnel=$!
+  sleep 3
+  for s in 0 1 2 3; do
+    PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes 13 --seed $((1000 + s)) \
+      --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
+  done
+  wait $(jobs -p | grep -v "^$tunnel$")
+  kill $tunnel
+  ssh rbsn-ws "docker rm -f h2d_serve >/dev/null"
+  python3 - "$out" "$step" <<'EOF'
+import glob, json, sys
+rs = [r for f in sorted(glob.glob(f"{sys.argv[1]}/s*/results.json")) for r in json.load(open(f))["results"]]
+n = len(rs)
+s = {"step": int(sys.argv[2]), "episodes": n, "success": sum(r["success"] for r in rs), "in_hole": sum(r["in_hole"] for r in rs),
+     "picked": sum(r["picked"] for r in rs), "clean": sum(not r["touched_others"] for r in rs)}
+json.dump(s, open(f"{sys.argv[1]}/summary.json", "w"))
+print("RESULT " + json.dumps(s), flush=True)
+EOF
+done

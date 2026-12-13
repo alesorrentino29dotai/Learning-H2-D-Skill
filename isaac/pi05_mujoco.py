@@ -34,6 +34,7 @@ os.environ.setdefault("MUJOCO_GL", "egl")
 import imageio.v3 as iio
 import numpy as np
 import rack_task as T
+from h2d_openpi import moving
 from PIL import Image, ImageDraw, ImageFont
 
 OPEN_LOOP = 8  # actions run from each chunk before asking again (openpi's DROID example)
@@ -115,6 +116,7 @@ def main() -> None:
     parser.add_argument("--label", default="pi0.5-DROID")
     parser.add_argument("--videos", type=int, default=3)
     parser.add_argument("--replay", type=Path, help="directory of recorded demonstrations")
+    parser.add_argument("--drop-still", action="store_true", help="replay without the waits (h2d_openpi.moving)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     results = []
@@ -122,9 +124,11 @@ def main() -> None:
         recorded = [json.loads(line) for line in open(args.replay / "episodes.jsonl")]
         recorded = [r for r in recorded if r.get("kept")][:args.episodes]
         for r in recorded:
-            demo = np.load(args.replay / f"episode_{r['index']:04d}.npz")
-            res = episode(ReplayPolicy(demo["actions"]), r["spec"], r["index"], args.out, len(results) < args.videos,
-                          "replay of the scripted demo", max_time=len(demo["actions"]) / T.POLICY_HZ + 1.0)
+            actions = np.load(args.replay / f"episode_{r['index']:04d}.npz")["actions"]
+            if args.drop_still:
+                actions = actions[moving(actions)]
+            res = episode(ReplayPolicy(actions), r["spec"], r["index"], args.out, len(results) < args.videos,
+                          "replay of the scripted demo", max_time=len(actions) / T.POLICY_HZ + 1.0)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "touched_others", "time_s")}), flush=True)
             results.append(res)
     else:
