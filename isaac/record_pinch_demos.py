@@ -113,10 +113,11 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0, help="of the episode specs (evaluation uses others)")
     parser.add_argument("--push", action="store_true", help="push the arm off the controller's path (DART)")
+    parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng), args.out, i, args.push) for i in range(args.episodes)]
+    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push) for i in range(args.episodes)]
     kept = 0
     with ProcessPoolExecutor(args.workers) as pool, open(args.out / "episodes.jsonl", "a") as log:
         for r in pool.map(_job, jobs):

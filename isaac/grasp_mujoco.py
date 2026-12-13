@@ -66,9 +66,10 @@ def grasp_offset(kind: str) -> tuple[float, float, float]:
     return (0.0, 0.0, OBJECTS["tube"]["height"]) if kind == "tube" else (0.0, 0.0, 0.0)
 
 
-def build_rack(pick=None, hole=None, seed: int = SEED):
+def build_rack(pick=None, hole=None, seed: int = SEED, marker=None):
     """Model, picked tube's name, placed objects, and the controller's `place` target.
-    `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in."""
+    `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in. `marker`:
+    rgba of a square frame drawn on the rack's top around the hole (visual only, no contact)."""
     import warnings
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
@@ -89,6 +90,8 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
         spec_m = M.build_spec("tabletop", hands="dex5", table_top_z=RACK["table_z"])
         for obj, pos in placed:
             L.add_mujoco(spec_m, obj, pos)
+        if marker is not None:
+            add_hole_marker(spec_m, rack_pos + [hole[0], hole[1], L.RACK_D13.size[2]], marker)
         m = spec_m.compile()
     place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
              # held from above the tube swings in the pinch and lets the holes guide it: it is
@@ -96,6 +99,17 @@ def build_rack(pick=None, hole=None, seed: int = SEED):
              "release_z": float(rack_pos[2] + L.RACK_D13.plate + 0.007), "tube_diameter": spec.outer_diameter,
              "base_z": float(rack_pos[2] + L.RACK_D13.plate)}
     return m, "tube_target", placed, place, [f"tube_{r}_{c}" for r, c in layout]
+
+
+def add_hole_marker(spec_m, center, rgba, bar: float = 0.002) -> None:
+    """Four thin bars on the rack's top, on the bars around a hole: a frame the cameras see,
+    with no collision (contype / conaffinity 0)."""
+    px, py = (p / 2 for p in L.RACK_D13.pitch)
+    for i, (dx, dy, sx, sy) in enumerate(((px, 0, bar, py + bar), (-px, 0, bar, py + bar),
+                                          (0, py, px + bar, bar), (0, -py, px + bar, bar))):
+        spec_m.worldbody.add_geom(name=f"hole_marker_{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx, sy, 0.0008],
+                                  pos=[center[0] + dx, center[1] + dy, center[2] + 0.0008], rgba=list(rgba),
+                                  contype=0, conaffinity=0)
 
 
 def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path = URDF,

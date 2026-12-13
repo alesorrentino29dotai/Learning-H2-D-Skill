@@ -41,6 +41,16 @@ FRICTION = (0.5, 1.5)  # fingertip / cap
 HAND_KP = (4.0, 12.0)
 RACK_JITTER = 0.01  # m, rack position
 CAMERA_JITTER = {"lookat": 0.01, "azimuth": 3.0, "elevation": 2.0, "distance": 0.02}
+# Coloured target (v5): the prompt names what the cameras see. The tube to take wears a cap of
+# one colour, DISTRACTORS other tubes the other colours (so the colour must be read), the hole
+# is marked by a frame; the scene camera looks down more steeply, or the tubes in front hide
+# the frame. Without `colors` in sample_spec, the row / column task of v1-v4, unchanged.
+CAP_COLORS = {"red": (0.85, 0.08, 0.08, 1.0), "blue": (0.10, 0.30, 0.95, 1.0),
+              "white": (0.97, 0.97, 0.97, 1.0), "black": (0.05, 0.05, 0.05, 1.0)}
+DISTRACTORS = 2
+MARKER = ("orange", (1.0, 0.50, 0.0, 1.0))
+TOP_CAMERA = {"elevation": -55.0, "distance": 0.5}
+
 # Touch for the policy (v5): the normal contact force on each part of the right hand (palm and
 # the five fingers) from anything that is not the hand, as a contact flag and a force on a fixed
 # scale, both in 0 .. 1. A fixed scale, not openpi's quantiles: the forces are 0 most of the time
@@ -57,7 +67,7 @@ def valid_pair(pick, hole) -> bool:
     return abs(pick[1] - hole[1]) >= 3 and tuple(pick) not in free
 
 
-def sample_spec(rng: np.random.Generator) -> dict:
+def sample_spec(rng: np.random.Generator, colors: bool = False) -> dict:
     while True:
         pick = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
         hole = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
@@ -71,10 +81,18 @@ def sample_spec(rng: np.random.Generator) -> dict:
         "friction": round(float(rng.uniform(*FRICTION)), 3),
         "hand_kp": round(float(rng.uniform(*HAND_KP)), 2),
         "camera": {k: round(float(rng.uniform(-v, v)), 4) for k, v in CAMERA_JITTER.items()},
-    }
+    } | (_colors(rng) if colors else {})
+
+
+def _colors(rng: np.random.Generator) -> dict:
+    """Drawn after the rest, so that the other fields are those of the uncoloured task."""
+    order = [str(c) for c in rng.permutation(list(CAP_COLORS))]
+    return {"cap": order[0], "distractors": order[1:1 + DISTRACTORS]}
 
 
 def prompt(spec: dict) -> str:
+    if "cap" in spec:
+        return f"take the tube with the {spec['cap']} cap and put it into the hole marked in {MARKER[0]}"
     (r0, c0), (r1, c1) = spec["pick"], spec["hole"]
     return (f"take the tube in row {r0 + 1}, column {c0 + 1} of the rack and put it "
             f"into the empty hole in row {r1 + 1}, column {c1 + 1}")
@@ -88,9 +106,15 @@ class Scene:
         position = G.RACK["position"]
         G.RACK["position"] = tuple(spec["rack_xy"])
         try:
-            m, body, _, place, others = G.build_rack(tuple(spec["pick"]), tuple(spec["hole"]), spec["seed"])
+            m, body, _, place, others = G.build_rack(tuple(spec["pick"]), tuple(spec["hole"]), spec["seed"],
+                                                     marker=MARKER[1] if "cap" in spec else None)
         finally:
             G.RACK["position"] = position
+        if "cap" in spec:
+            m.geom_rgba[m.geom("tube_target_cap").id] = CAP_COLORS[spec["cap"]]
+            picks = np.random.default_rng(spec["seed"] + 11).choice(len(others), len(spec["distractors"]), replace=False)
+            for i, color in zip(picks, spec["distractors"]):
+                m.geom_rgba[m.geom(f"{others[i]}_cap").id] = CAP_COLORS[color]
         for g in range(m.ngeom):  # fingertip / cap contact: MuJoCo takes the larger of the pair, both are set
             if ("_hand_" in m.body(m.geom_bodyid[g]).name and m.geom_conaffinity[g]) or m.geom(g).name == "tube_target_cap":
                 m.geom_friction[g] = (spec["friction"], spec["torsion"], 1e-4)
@@ -107,7 +131,7 @@ class Scene:
         self.start_z = float(self.d.qpos[self.obj_q + 2])
         self.top_z = self.start_z
 
-        cam, jitter = G.RACK["camera"], spec["camera"]
+        cam, jitter = G.RACK["camera"] | (TOP_CAMERA if "cap" in spec else {}), spec["camera"]
         m.vis.global_.fovy = cam["fovy"]
         self.renderer = mujoco.Renderer(m, HEIGHT, WIDTH)
         self.scene_cam, self.hand_cam = mujoco.MjvCamera(), mujoco.MjvCamera()

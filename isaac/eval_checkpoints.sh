@@ -15,7 +15,7 @@ EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
-  tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE" ;;
+  tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
