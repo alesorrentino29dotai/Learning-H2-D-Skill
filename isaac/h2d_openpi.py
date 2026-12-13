@@ -43,6 +43,10 @@ VARIANTS = {
                  "weights": "/cache/openpi-assets/checkpoints/pi05_droid/params", "key": "actions"},
     "position": {"config": "pi05_h2d_rack_pos_lora", "repo_id": "h2d/rack_pinch_pos", "horizon": 16, "delta": True,
                  "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions"},
+    # v5: as position, and the hand's touch appended to the state (rack_task.Scene.touch: 12
+    # values already in 0 .. 1, normalized by a fixed identity range, not by quantiles)
+    "tactile": {"config": "pi05_h2d_rack_tac_lora", "repo_id": "h2d/rack_pinch_tac", "horizon": 16, "delta": True,
+                "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
@@ -63,6 +67,7 @@ def moving(actions):
 
 
 def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
+    import numpy as np
     from openpi import transforms as T
     from openpi.models import pi0_config
     from openpi.policies import droid_policy
@@ -71,8 +76,19 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
 
     for v in VARIANTS.values():
         @dataclasses.dataclass(frozen=True)
+        class TouchInputs(T.DataTransformFn):
+            """DROID's inputs, then the touch appended to the state."""
+            model_type: object = None
+
+            def __call__(self, data: dict) -> dict:
+                out = droid_policy.DroidInputs(model_type=self.model_type)(data)
+                out["state"] = np.concatenate([out["state"], np.asarray(data["observation/tactile"], np.float32)])
+                return out
+
+        @dataclasses.dataclass(frozen=True)
         class H2DRackData(C.DataConfigFactory):
             delta: bool = False
+            tactile: bool = False
 
             def create(self, assets_dirs, model_config):
                 repack = T.Group(inputs=[T.RepackTransform({
@@ -80,8 +96,10 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
                     "observation/wrist_image_left": "wrist_image_left",
                     "observation/joint_position": "joint_position",
                     "observation/gripper_position": "gripper_position",
-                    "actions": "actions", "prompt": "prompt"})])
-                inputs, outputs = [droid_policy.DroidInputs(model_type=model_config.model_type)], [droid_policy.DroidOutputs()]
+                    "actions": "actions", "prompt": "prompt",
+                    **({"observation/tactile": "tactile"} if self.tactile else {})})])
+                inputs = [(TouchInputs if self.tactile else droid_policy.DroidInputs)(model_type=model_config.model_type)]
+                outputs = [droid_policy.DroidOutputs()]
                 if self.delta:  # arm joints as delta to the state, gripper absolute (openpi's ALOHA / DROID position recipes)
                     mask = T.make_bool_mask(7, -1)
                     inputs, outputs = [*inputs, T.DeltaActions(mask)], [T.AbsoluteActions(mask), *outputs]
@@ -93,7 +111,8 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
                                      action_expert_variant="gemma_300m_lora")
         C._CONFIGS_DICT[v["config"]] = C.TrainConfig(  # noqa: SLF001 - openpi has no public registry
             name=v["config"], model=model,
-            data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"]),
+            data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"],
+                             tactile="tactile" in v),
             weight_loader=weight_loaders.CheckpointWeightLoader(v["weights"]),
             freeze_filter=model.get_freeze_filter(), ema_decay=None,
             num_train_steps=steps, batch_size=batch, num_workers=8,
@@ -114,13 +133,16 @@ def convert(demos: pathlib.Path, variant: dict) -> None:
         features={"exterior_image_1_left": image, "wrist_image_left": image,
                   "joint_position": {"dtype": "float32", "shape": (7,), "names": ["joint_position"]},
                   "gripper_position": {"dtype": "float32", "shape": (1,), "names": ["gripper_position"]},
-                  "actions": {"dtype": "float32", "shape": (8,), "names": ["actions"]}})
+                  "actions": {"dtype": "float32", "shape": (8,), "names": ["actions"]},
+                  **({"tactile": {"dtype": "float32", "shape": (variant["tactile"],), "names": ["tactile"]}}
+                     if "tactile" in variant else {})})
     kept = [json.loads(line) for line in open(demos / "episodes.jsonl")]
     kept = [r for r in kept if r.get("kept")]
     for r in kept:
         with np.load(demos / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
-            ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position")}
+            ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
+                                      *(["tactile"] if "tactile" in variant else []))}
             ep["actions"], velocity = npz[variant["key"]], npz["actions"]
         for i in np.flatnonzero(moving(velocity)):
             dataset.add_frame({k: v[i] for k, v in ep.items()} | {"task": task})
@@ -149,7 +171,16 @@ def main() -> None:
     if args.command == "norm_stats":
         from scripts import compute_norm_stats
 
-        return compute_norm_stats.main(CONFIG)
+        compute_norm_stats.main(CONFIG)
+        if "tactile" in variant:  # the touch dims: already in 0 .. 1, an identity range instead of quantiles
+            path = WORK / "openpi_assets" / CONFIG / variant["repo_id"] / "norm_stats.json"
+            stats = json.loads(path.read_text())
+            state = stats["norm_stats"]["state"]
+            n = len(state["q01"])
+            for i in range(n - variant["tactile"], n):
+                state["q01"][i], state["q99"][i], state["mean"][i], state["std"][i] = 0.0, 1.0, 0.5, 0.5
+            path.write_text(json.dumps(stats, indent=2))
+        return None
     if args.command == "train":
         from openpi.training import config as C
 

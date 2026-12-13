@@ -3,17 +3,23 @@
 # 52 episodes as the zero-shot baseline (4 clients x 13, spec seeds 1000..1003).
 #   isaac/eval_checkpoints.sh lora_v1 [step ...]      (from the repo root, rbsn-ws reachable as rbsn-ws)
 #   ACTIONS=position OPEN_LOOP=8 isaac/eval_checkpoints.sh lora_v4    (joint position run, h2d_openpi.py)
+#   ACTIONS=tactile [TACTILE=off] isaac/eval_checkpoints.sh lora_v5     (+ touch in the state; off: zeros sent)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
 set -u
 EXP=$1; shift
 ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
-CONFIG=$([ "$ACTIONS" = position ] && echo pi05_h2d_rack_pos_lora || echo pi05_h2d_rack_lora)
+TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
+case $ACTIONS in
+  position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
+  tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE" ;;
+  *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
+esac
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([ "$ACTIONS" = tactile ] && [ "$TACTILE" = off ] && echo _notouch)
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
@@ -23,7 +29,7 @@ for step in $STEPS; do
   sleep 3
   for s in 0 1 2 3; do
     PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes 13 --seed $((1000 + s)) \
-      --actions $ACTIONS --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
+      $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")
   kill $tunnel

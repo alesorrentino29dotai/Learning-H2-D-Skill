@@ -8,7 +8,8 @@ contact parameters, camera offset). Per policy frame (2 control periods): the tw
 and the state before the frame, then the action that reproduces what the controller
 commanded over the frame (arm targets as velocity from the previous target, mean closure of
 thumb and index as the gripper), and the same as positions (`position_actions`: the arm's
-joint targets at the end of the frame, absolute, + the gripper). Kept as training data only if the tube ends in its hole
+joint targets at the end of the frame, absolute, + the gripper), and the touch before the
+frame (`tactile`, rack_task.Scene.touch). Kept as training data only if the tube ends in its hole
 and nothing else was touched (`kept`). Writes `episode_<n>.npz` (images uint8, state,
 actions, prompt) and `episodes.jsonl` (spec and result of every episode, kept or not).
 `--push`: perturbed demonstrations (PUSH_*, below).
@@ -55,15 +56,15 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False) -> dict
     offset, velocity, left = np.zeros(len(cfg["arm"])), np.zeros(len(cfg["arm"])), 0
     closure, pushed = 0.0, 0
     frames = {"exterior_image_1_left": [], "wrist_image_left": [], "joint_position": [], "gripper_position": [], "actions": [],
-              "position_actions": []}
+              "position_actions": [], "tactile": []}
     tick = 0
     while not controller.finished and scene.d.time < T.MAX_TIME:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
             ext, wrist = scene.views(obs.q)
             joints, grip = scene.state(obs.q, closure)
-            for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position"),
-                            (ext, wrist, joints, grip)):
+            for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position", "tactile"),
+                            (ext, wrist, joints, grip, scene.touch())):
                 frames[k].append(v)
             if left > 0:
                 offset += velocity / T.POLICY_HZ

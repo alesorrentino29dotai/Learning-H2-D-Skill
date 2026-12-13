@@ -69,7 +69,7 @@ class ReplayPolicy:
 
 
 def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, max_time: float = T.MAX_TIME,
-            positions: bool = False, open_loop: int = OPEN_LOOP) -> dict:
+            positions: bool = False, open_loop: int = OPEN_LOOP, tactile: str = "none") -> dict:
     scene = T.Scene(spec)
     prompt = T.prompt(spec)
     q = scene.robot.observe().q
@@ -93,6 +93,9 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
                            "observation/wrist_image_left": resize_with_pad(wrist),
                            "observation/joint_position": joints.astype(np.float64),
                            "observation/gripper_position": grip.astype(np.float64), "prompt": prompt}
+                if tactile != "none":  # "off": the policy is told nothing touches (does it use touch?)
+                    touch = scene.touch() if tactile == "on" else np.zeros(2 * len(T.TOUCH_PARTS), np.float32)
+                    request["observation/tactile"] = touch.astype(np.float64)
                 t0 = time.perf_counter()
                 chunk = np.asarray(policy.infer(request)["actions"])
                 latencies.append(time.perf_counter() - t0)
@@ -130,6 +133,8 @@ def main() -> None:
     parser.add_argument("--actions", choices=["velocity", "position"], default="velocity",
                         help="what the policy (or the replayed demo) outputs: joint velocities or joint positions")
     parser.add_argument("--open-loop", type=int, default=OPEN_LOOP, help="actions run from each chunk before asking again")
+    parser.add_argument("--tactile", choices=["none", "on", "off"], default="none",
+                        help="send the touch (v5 policies); off: send zeros, an ablation")
     args = parser.parse_args()
     positions = args.actions == "position"
     args.out.mkdir(parents=True, exist_ok=True)
@@ -154,7 +159,7 @@ def main() -> None:
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
             res = episode(policy, T.sample_spec(rng), i, args.out, i < args.videos, args.label,
-                          positions=positions, open_loop=args.open_loop)
+                          positions=positions, open_loop=args.open_loop, tactile=args.tactile)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)
         policy.close()

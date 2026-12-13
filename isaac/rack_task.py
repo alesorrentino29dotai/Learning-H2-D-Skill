@@ -41,6 +41,14 @@ FRICTION = (0.5, 1.5)  # fingertip / cap
 HAND_KP = (4.0, 12.0)
 RACK_JITTER = 0.01  # m, rack position
 CAMERA_JITTER = {"lookat": 0.01, "azimuth": 3.0, "elevation": 2.0, "distance": 0.02}
+# Touch for the policy (v5): the normal contact force on each part of the right hand (palm and
+# the five fingers) from anything that is not the hand, as a contact flag and a force on a fixed
+# scale, both in 0 .. 1. A fixed scale, not openpi's quantiles: the forces are 0 most of the time
+# and quantiles would squash them. Not the modelled Dex5 pressure sensors (dex5.Tactile): their
+# sites do not cover the very tips, and in the pinch from above they read 0 throughout while
+# thumb and index press the cap with ~5.6 N. An ideal force sensor per finger, then.
+TOUCH_PARTS = ("palm", *dex5.FINGERS)
+TOUCH_SCALE_N = 10.0  # N; the pinch holds the cap with ~6 N
 
 
 def valid_pair(pick, hole) -> bool:
@@ -115,6 +123,18 @@ class Scene:
         wrist_camera(self.hand_cam, self.kin.fk(q)[self.config["site_link"]], np.array(self.config["site_point"]))
         self.renderer.update_scene(self.d, camera=self.hand_cam)
         return scene, self.renderer.render().copy()
+
+    def touch(self) -> np.ndarray:
+        """12 values: contact flag (over 10 g, the Dex5 sensor's threshold) of palm, thumb .. little, then
+        their force / TOUCH_SCALE_N, capped at 1."""
+        m, d, part = self.m, self.d, self.robot.finger  # hand body -> 0 palm, 1 thumb .. 5 little
+        f, wrench = np.zeros(len(TOUCH_PARTS)), np.zeros(6)
+        for i, c in enumerate(d.contact[:d.ncon]):
+            b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
+            if (b1 in part) != (b2 in part):
+                mujoco.mj_contactForce(m, d, i, wrench)
+                f[part[b1 if b1 in part else b2]] += abs(float(wrench[0]))
+        return np.concatenate([(f > dex5.TAXEL_RANGE_N[0]).astype(np.float32), np.minimum(f / TOUCH_SCALE_N, 1.0)]).astype(np.float32)
 
     def state(self, q: dict, closure: float) -> tuple[np.ndarray, np.ndarray]:
         return np.array([q[n] for n in self.config["arm"]], np.float32), np.array([closure], np.float32)
