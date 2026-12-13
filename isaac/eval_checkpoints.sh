@@ -9,6 +9,9 @@
 set -u
 EXP=$1; shift
 ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
+# EPISODES per client (4 clients) and SEED of the first: 13 / 1000 select checkpoints; the final
+# test set, used once, e.g. EPISODES=38 SEED=2000 (152 episodes never used to choose)
+EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _test$SEED)
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
@@ -19,7 +22,7 @@ CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([ "$ACTIONS" = tactile ] && [ "$TACTILE" = off ] && echo _notouch)
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([ "$ACTIONS" = tactile ] && [ "$TACTILE" = off ] && echo _notouch)$TAG
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
@@ -28,7 +31,7 @@ for step in $STEPS; do
   ssh -N -L 8000:localhost:8000 rbsn-ws & tunnel=$!
   sleep 3
   for s in 0 1 2 3; do
-    PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes 13 --seed $((1000 + s)) \
+    PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes $EPISODES --seed $((SEED + s)) \
       $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")

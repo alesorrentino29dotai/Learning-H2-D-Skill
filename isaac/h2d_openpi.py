@@ -120,7 +120,8 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
             save_interval=2000, keep_period=keep, log_interval=50, wandb_enabled=False)
 
 
-def convert(demos: pathlib.Path, variant: dict) -> None:
+def convert(demos: pathlib.Path, variant: dict, holdout: int = 0) -> None:
+    """`holdout`: the last kept episodes stay out of the dataset (offline checks of checkpoints)."""
     import numpy as np
     from lerobot.common.datasets.lerobot_dataset import HF_LEROBOT_HOME, LeRobotDataset
 
@@ -138,6 +139,9 @@ def convert(demos: pathlib.Path, variant: dict) -> None:
                      if "tactile" in variant else {})})
     kept = [json.loads(line) for line in open(demos / "episodes.jsonl")]
     kept = [r for r in kept if r.get("kept")]
+    if holdout:
+        (WORK / f"holdout_{variant['repo_id'].replace('/', '_')}.json").write_text(json.dumps([r["index"] for r in kept[-holdout:]]))
+        kept = kept[:-holdout]
     for r in kept:
         with np.load(demos / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
@@ -161,11 +165,12 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--actions", choices=list(VARIANTS), default="velocity")
     parser.add_argument("--keep", type=int, default=2000, help="keep every n-th step's checkpoint")
+    parser.add_argument("--holdout", type=int, default=0, help="convert: last n kept episodes left out")
     args = parser.parse_args()
     variant = VARIANTS[args.actions]
     CONFIG = variant["config"]
     if args.command == "convert":
-        return convert(args.demos, variant)
+        return convert(args.demos, variant, args.holdout)
     register(args.steps, args.batch, args.keep)
     sys.path.insert(0, "/app")
     if args.command == "norm_stats":
