@@ -314,12 +314,12 @@ Evaluation: 52 episodes, 4 clients of 13 with spec seeds 1000..1003 (not the
 demonstrations'), 40 s each. Success: tube in the hole (labware.seated) and no other tube
 touched.
 
-| 2026-12-12, 52 episodes | pi05_droid zero-shot | after LoRA |
+| 52 episodes | pi05_droid zero-shot (2026-12-12) | LoRA v5, step 12000 (2026-12-14) |
 |---|---|---|
-| Success | 0 / 52 | |
-| Tube in the hole | 0 / 52 | |
-| Tube lifted more than 2 cm | 3 / 52 (at most 4 cm) | |
-| No other tube touched | 24 / 52 | |
+| Success | 0 / 52 | 0 / 52 |
+| Tube in the hole | 0 / 52 | 1 / 52 |
+| Tube lifted more than 2 cm | 3 / 52 (at most 4 cm) | 5 / 52 |
+| No other tube touched | 24 / 52 | 10 / 52 |
 
 Zero-shot, as expected: DROID's joints are a Franka's and its gripper is not a Dex5. Where
 nothing is touched the hand mostly stays away from the rack.
@@ -335,6 +335,19 @@ a Franka's), batch 32.
     $D convert /work/demos && $D norm_stats
     $D train --exp-name lora_v1 --steps 10000
     DOCKER_ARGS="-p 127.0.0.1:8000:8000" $D serve --exp-name lora_v1 --step 9999
+
+**The LoRA runs**, each changing what the previous one showed was wrong. All evaluated on the
+52 episodes above; lifted: the tube more than 2 cm above where it started; nearest cap:
+median of the closest the pinch point came to the target cap (measured from v4 on).
+
+| run | what changed | data | best checkpoint so far | what it showed |
+|---|---|---|---|---|
+| v1 | LoRA of pi05_droid, joint velocity actions, horizon 15 | 292 demos, 91 533 frames | 0 lifted, every checkpoint to 9999 | the hand stops above the rack where the scripted controller pauses: a still scene, a still action |
+| v2 | the controller's waits dropped from the dataset | 292 demos, 80 407 frames | 0 lifted at 2000 | still stops above the rack |
+| v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
+| v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
+| v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 12000: 5 lifted, 1 in the hole (light contacts), nearest cap 14.5 mm | finds the right cap (10000: horizontal median 8 mm); grasps but loses the tube or knocks its neighbours |
+| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | not trained yet | |
 
 **v5: touch and a coloured target** (`--actions tactile`, run in progress). Joint position
 actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
