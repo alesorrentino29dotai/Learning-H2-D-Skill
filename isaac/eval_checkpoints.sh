@@ -12,6 +12,8 @@ ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
 # EPISODES per client (4 clients) and SEED of the first: 13 / 1000 select checkpoints; the final
 # test set, used once, e.g. EPISODES=38 SEED=2000 (152 episodes never used to choose)
 EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _test$SEED)
+# VIDEOS: episodes filmed per client (default: all of them, ~1.7 MB each)
+VIDEOS=${VIDEOS:-$EPISODES}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
@@ -32,7 +34,7 @@ for step in $STEPS; do
   sleep 3
   for s in 0 1 2 3; do
     PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes $EPISODES --seed $((SEED + s)) \
-      $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $([ $s = 0 ] && echo 3 || echo 0) > $out.s$s.log 2>&1 &
+      $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $VIDEOS > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")
   kill $tunnel

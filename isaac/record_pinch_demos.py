@@ -43,9 +43,14 @@ PUSH_FRAMES = (3, 7)
 PUSH_SPEED = (0.10, 0.20)  # rad/s, along a random direction of the 7 arm joints
 PUSH_DECAY = 0.5  # per frame after a push: the executed target comes back
 PUSH_WAYPOINTS = 2  # pushes during the approach, up to its 3rd waypoint (above the tube)
+# --push-late (v6): pushes also with the tube in hand, smaller, from the lift until the tube is
+# over its hole (not during the insertion): LoRA v5 picks the tube and then lifts it too high,
+# lets it tilt, drops it. The pushed demonstrations that lose or tilt the tube are not kept.
+PUSH_LATE_PHASES = ("lift", "hold", "carry", "align_hole")
+PUSH_LATE_SPEED = (0.05, 0.10)
 
 
-def record(spec: dict, out: Path | None, index: int, push: bool = False) -> dict:
+def record(spec: dict, out: Path | None, index: int, push: bool = False, late: bool = False) -> dict:
     scene = T.Scene(spec)
     cfg = scene.config
     controller = GraspController(str(G.URDF), cfg, G.grasp_offset("rack"), place=scene.place,
@@ -71,10 +76,11 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False) -> dict
                 left -= 1
             else:
                 offset *= PUSH_DECAY
-                if (push and controller.phase == "approach" and getattr(controller, "waypoint", 99) <= PUSH_WAYPOINTS
-                        and rng.random() < PUSH_PROB):
+                early = controller.phase == "approach" and getattr(controller, "waypoint", 99) <= PUSH_WAYPOINTS
+                held = late and controller.phase in PUSH_LATE_PHASES
+                if push and (early or held) and rng.random() < PUSH_PROB:
                     direction = rng.normal(size=len(offset))
-                    velocity = direction / np.linalg.norm(direction) * rng.uniform(*PUSH_SPEED)
+                    velocity = direction / np.linalg.norm(direction) * rng.uniform(*(PUSH_SPEED if early else PUSH_LATE_SPEED))
                     left, pushed = int(rng.integers(PUSH_FRAMES[0], PUSH_FRAMES[1] + 1)), pushed + 1
         cmd = controller.step(obs)
         for n, o in zip(cfg["arm"], offset):
@@ -99,9 +105,9 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False) -> dict
 
 
 def _job(args):
-    spec, out, index, push = args
+    spec, out, index, push, late = args
     try:
-        return record(spec, out, index, push)
+        return record(spec, out, index, push, late)
     except Exception as e:  # noqa: BLE001 - one bad episode must not stop the others
         return {"index": index, "spec": spec, "kept": False, "error": repr(e)[:300]}
 
@@ -113,11 +119,12 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0, help="of the episode specs (evaluation uses others)")
     parser.add_argument("--push", action="store_true", help="push the arm off the controller's path (DART)")
+    parser.add_argument("--push-late", action="store_true", help="with --push: also with the tube in hand (v6)")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push) for i in range(args.episodes)]
+    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push, args.push_late) for i in range(args.episodes)]
     kept = 0
     with ProcessPoolExecutor(args.workers) as pool, open(args.out / "episodes.jsonl", "a") as log:
         for r in pool.map(_job, jobs):
