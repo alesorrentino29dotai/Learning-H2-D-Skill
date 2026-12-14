@@ -134,6 +134,7 @@ def main() -> None:
                         help="what the policy (or the replayed demo) outputs: joint velocities or joint positions")
     parser.add_argument("--open-loop", type=int, default=OPEN_LOOP, help="actions run from each chunk before asking again")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
+    parser.add_argument("--sparse", action="store_true", help="rack empty but for the target and the distractors")
     parser.add_argument("--tactile", choices=["none", "on", "off"], default="none",
                         help="send the touch (v5 policies); off: send zeros, an ablation")
     args = parser.parse_args()
@@ -159,7 +160,7 @@ def main() -> None:
         policy = PolicyClient(args.server)
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
-            res = episode(policy, T.sample_spec(rng, args.colors), i, args.out, i < args.videos, args.label,
+            res = episode(policy, T.sample_spec(rng, args.colors) | ({"sparse": True} if args.sparse else {}), i, args.out, i < args.videos, args.label,
                           positions=positions, open_loop=args.open_loop, tactile=args.tactile)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)

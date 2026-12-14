@@ -105,16 +105,20 @@ class Scene:
         self.spec = spec
         position = G.RACK["position"]
         G.RACK["position"] = tuple(spec["rack_xy"])
+        cells = list(G.rack_layout(tuple(spec["pick"]), tuple(spec["hole"])))
+        picks = np.random.default_rng(spec["seed"] + 11).choice(len(cells), len(spec.get("distractors", [])), replace=False)
+        coloured = [cells[i] for i in picks]  # the distractors: the same tubes in the full and in the sparse rack
         try:
+            # "sparse": the rack empty but for the target and the distractors (how much does the crowd weigh?)
             m, body, _, place, others = G.build_rack(tuple(spec["pick"]), tuple(spec["hole"]), spec["seed"],
-                                                     marker=MARKER[1] if "cap" in spec else None)
+                                                     marker=MARKER[1] if "cap" in spec else None,
+                                                     only=set(coloured) if spec.get("sparse") else None)
         finally:
             G.RACK["position"] = position
         if "cap" in spec:
             m.geom_rgba[m.geom("tube_target_cap").id] = CAP_COLORS[spec["cap"]]
-            picks = np.random.default_rng(spec["seed"] + 11).choice(len(others), len(spec["distractors"]), replace=False)
-            for i, color in zip(picks, spec["distractors"]):
-                m.geom_rgba[m.geom(f"{others[i]}_cap").id] = CAP_COLORS[color]
+            for (r, c), color in zip(coloured, spec["distractors"]):
+                m.geom_rgba[m.geom(f"tube_{r}_{c}_cap").id] = CAP_COLORS[color]
         for g in range(m.ngeom):  # fingertip / cap contact: MuJoCo takes the larger of the pair, both are set
             if ("_hand_" in m.body(m.geom_bodyid[g]).name and m.geom_conaffinity[g]) or m.geom(g).name == "tube_target_cap":
                 m.geom_friction[g] = (spec["friction"], spec["torsion"], 1e-4)

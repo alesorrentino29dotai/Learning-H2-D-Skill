@@ -16,17 +16,19 @@ EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _
 # VIDEOS: episodes filmed per client (default: all of them, ~1.7 MB each)
 VIDEOS=${VIDEOS:-$EPISODES}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
+SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
   tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   tactile_v6) CONFIG=pi05_h2d_rack_tac6_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
+[ -n "$SPARSE" ] && CLIENT="$CLIENT --sparse"
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$TAG
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$([ -n "$SPARSE" ] && echo _sparse)$TAG
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"

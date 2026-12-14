@@ -66,17 +66,26 @@ def grasp_offset(kind: str) -> tuple[float, float, float]:
     return (0.0, 0.0, OBJECTS["tube"]["height"]) if kind == "tube" else (0.0, 0.0, 0.0)
 
 
-def build_rack(pick=None, hole=None, seed: int = SEED, marker=None):
+def rack_layout(pick, hole) -> dict:
+    """(row, col) -> tube type of the other tubes: the rack full, but for the fingers' room
+    around the tube to take and around the hole."""
+    free = {(rc[0] + dr, rc[1] + dc) for rc in (pick, hole) for dc, dr in ((0, 0), *dex5.PINCH_FREE)}
+    return {(r, c): ("k2edta_13x75" if c < 5 else "sst_13x100")
+            for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
+
+
+def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None):
     """Model, picked tube's name, placed objects, and the controller's `place` target.
     `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in. `marker`:
-    rgba of a square frame drawn on the rack's top around the hole (visual only, no contact)."""
+    rgba of a square frame drawn on the rack's top around the hole (visual only, no contact).
+    `only`: the (row, col) of the other tubes that stay, the rest of the rack empty."""
     import warnings
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
     rack_pos = np.array([*RACK["position"], RACK["table_z"]])
-    free = {(rc[0] + dr, rc[1] + dc) for rc in (pick, hole_rc) for dc, dr in ((0, 0), *dex5.PINCH_FREE)}
-    layout = {(r, c): ("k2edta_13x75" if c < 5 else "sst_13x100")
-              for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
+    layout = rack_layout(pick, hole_rc)
+    if only is not None:
+        layout = {rc: kind for rc, kind in layout.items() if rc in only}
     rack, tubes = L.rack_with_tubes(layout, seed=seed)
     spec = L.TUBES[RACK["tube"]]
     volume = spec.draw_volume * np.random.default_rng(seed + 3).uniform(*L.FILL_RANGE)
