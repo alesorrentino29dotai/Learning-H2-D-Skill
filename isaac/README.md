@@ -314,12 +314,12 @@ Evaluation: 52 episodes, 4 clients of 13 with spec seeds 1000..1003 (not the
 demonstrations'), 40 s each. Success: tube in the hole (labware.seated) and no other tube
 touched.
 
-| 52 episodes | pi05_droid zero-shot (2026-12-12) | LoRA v5, step 12000 (2026-12-14) |
-|---|---|---|
-| Success | 0 / 52 | 0 / 52 |
-| Tube in the hole | 0 / 52 | 1 / 52 |
-| Tube lifted more than 2 cm | 3 / 52 (at most 4 cm) | 5 / 52 |
-| No other tube touched | 24 / 52 | 10 / 52 |
+| 52 episodes | pi05_droid zero-shot (2026-12-12) | LoRA v5, step 12000 (2026-12-14) | LoRA v5, step 16000 |
+|---|---|---|---|
+| Success | 0 / 52 | 0 / 52 | 0 / 52 |
+| Tube in the hole | 0 / 52 | 1 / 52 | 0 / 52 |
+| Tube lifted more than 2 cm | 3 / 52 (at most 4 cm) | 5 / 52 | 21 / 52 (median 15 cm) |
+| No other tube touched | 24 / 52 | 10 / 52 | 11 / 52 |
 
 Zero-shot, as expected: DROID's joints are a Franka's and its gripper is not a Dex5. Where
 nothing is touched the hand mostly stays away from the rack.
@@ -346,7 +346,7 @@ median of the closest the pinch point came to the target cap (measured from v4 o
 | v2 | the controller's waits dropped from the dataset | 292 demos, 80 407 frames | 0 lifted at 2000 | still stops above the rack |
 | v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
 | v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
-| v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 12000: 5 lifted, 1 in the hole (light contacts), nearest cap 14.5 mm | finds the right cap (10000: horizontal median 8 mm); grasps but loses the tube or knocks its neighbours |
+| v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 16000: 21 lifted (median 15 cm), nearest cap 8 mm; 12000: 1 in the hole (light contacts) | finds the right cap, and by 16000 grasps and carries it; lets it go 39 mm (median) from the hole, often tilted |
 | v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | not trained yet | |
 
 **v5: touch and a coloured target** (`--actions tactile`, run in progress). Joint position
@@ -371,12 +371,21 @@ Each checkpoint on the 52 episodes above, touch on, and with zeros sent instead 
 | 8000 | on / off | 0 / 0 | 0 / 0 | 0 / 0 | 23 / 22 | 30.8 / 27.7 mm | 6 / 6 |
 | 10000 | on | 0 | 0 | 1 | 4 | 11.8 mm | 23 |
 | 12000 | on / off | 0 / 0 | 1 / 0 | 5 / 2 | 10 / 9 | 14.5 / 12.7 mm | 13 / 21 |
+| 16000 | on / off | 0 / 0 | 0 / 0 | 21 / 14 | 11 / 4 | 8.0 / 7.0 mm | 29 / 31 |
 
 The policy samples (flow matching noise), so a rerun of the same checkpoint differs (4000).
 By 10000 the hand finds the right cap (horizontal median 8 mm) but closes on it without
 holding it and knocks the tubes around; 12000 holds it more often. Video, 12000, the tube in
 the hole, not a success only for two light contacts (0.12 N and 0.32 N) with neighbouring
 tubes: `docs/media/pi05_lora_v5_12000_in_hole.mp4` (15 fps, real time).
+
+At 16000 the grasp works: 17 of the 21 tubes lifted go up about 15 cm, as in the
+demonstrations, and stay in the hand while carried. The placement does not: none in the
+hole, released 39 mm from it (median of the 21), often tilted (median 17 deg). Video, the
+closest, 6 mm from the hole but tilted 17 deg: `docs/media/pi05_lora_v5_16000_near_hole.mp4`.
+With the touch zeroed the hand gets as close to the cap (7 mm) but lifts 14 tubes instead of
+21 and touches the neighbours more (4 clean instead of 11): as at 12000, the policy uses the
+touch, though on 52 episodes the difference is not yet significant.
 
 v6 (`--actions tactile_v6`) is v5 with demonstrations also pushed with the tube in hand
 (`--push-late`: lift, hold, carry and alignment over the hole, none during the insertion):
