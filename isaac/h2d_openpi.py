@@ -47,6 +47,10 @@ VARIANTS = {
     # values already in 0 .. 1, normalized by a fixed identity range, not by quantiles)
     "tactile": {"config": "pi05_h2d_rack_tac_lora", "repo_id": "h2d/rack_pinch_tac", "horizon": 16, "delta": True,
                 "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
+    # v6: as tactile, on demonstrations that are also pushed with the tube in hand
+    # (record_pinch_demos.py --push --push-late --colors); its own dataset, norm stats and checkpoints
+    "tactile_v6": {"config": "pi05_h2d_rack_tac6_lora", "repo_id": "h2d/rack_pinch_tac6", "horizon": 16, "delta": True,
+                   "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait

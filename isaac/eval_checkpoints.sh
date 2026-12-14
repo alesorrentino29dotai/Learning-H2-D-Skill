@@ -4,6 +4,7 @@
 #   isaac/eval_checkpoints.sh lora_v1 [step ...]      (from the repo root, rbsn-ws reachable as rbsn-ws)
 #   ACTIONS=position OPEN_LOOP=8 isaac/eval_checkpoints.sh lora_v4    (joint position run, h2d_openpi.py)
 #   ACTIONS=tactile [TACTILE=off] isaac/eval_checkpoints.sh lora_v5     (+ touch in the state; off: zeros sent)
+#   ACTIONS=tactile_v6 isaac/eval_checkpoints.sh lora_v6                (same, demonstrations pushed with the tube in hand)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
 set -u
@@ -18,13 +19,14 @@ TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use t
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
   tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
+  tactile_v6) CONFIG=pi05_h2d_rack_tac6_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([ "$ACTIONS" = tactile ] && [ "$TACTILE" = off ] && echo _notouch)$TAG
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$TAG
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
