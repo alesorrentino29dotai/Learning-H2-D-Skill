@@ -86,13 +86,16 @@ class TouchInputs:
         return out
 
 
-def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
+def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float | None = None) -> None:
     from openpi import transforms as T
     from openpi.models import pi0_config
     from openpi.policies import droid_policy
     from openpi.training import config as C
-    from openpi.training import weight_loaders
+    from openpi.training import optimizer, weight_loaders
 
+    # --lr: openpi's cosine schedule (warmup 1000, decay over 30 000 steps to a tenth) at another peak;
+    # its default peak is 2.5e-5, and the LoRA recipe of dexbotic's LiberoLora.md uses 5e-4
+    schedule = {} if lr is None else {"lr_schedule": optimizer.CosineDecaySchedule(peak_lr=lr, decay_lr=lr / 10)}
     for v in VARIANTS.values():
         @dataclasses.dataclass(frozen=True)
         class H2DRackData(C.DataConfigFactory):
@@ -126,7 +129,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000) -> None:
             freeze_filter=model.get_freeze_filter(), ema_decay=None,
             num_train_steps=steps, batch_size=batch, num_workers=8,
             assets_base_dir=str(WORK / "openpi_assets"), checkpoint_base_dir=str(WORK / "openpi_checkpoints"),
-            save_interval=2000, keep_period=keep, log_interval=50, wandb_enabled=False)
+            save_interval=2000, keep_period=keep, log_interval=50, wandb_enabled=False, **schedule)
 
 
 def convert(demos: pathlib.Path, variant: dict, holdout: int = 0) -> None:
@@ -175,12 +178,13 @@ def main() -> None:
     parser.add_argument("--actions", choices=list(VARIANTS), default="velocity")
     parser.add_argument("--keep", type=int, default=2000, help="keep every n-th step's checkpoint")
     parser.add_argument("--holdout", type=int, default=0, help="convert: last n kept episodes left out")
+    parser.add_argument("--lr", type=float, help="train: peak learning rate (openpi's default: 2.5e-5); the same on --resume")
     args = parser.parse_args()
     variant = VARIANTS[args.actions]
     CONFIG = variant["config"]
     if args.command == "convert":
         return convert(args.demos, variant, args.holdout)
-    register(args.steps, args.batch, args.keep)
+    register(args.steps, args.batch, args.keep, args.lr)
     sys.path.insert(0, "/app")
     if args.command == "norm_stats":
         from scripts import compute_norm_stats
