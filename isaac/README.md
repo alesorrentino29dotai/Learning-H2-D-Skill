@@ -336,6 +336,39 @@ a Franka's), batch 32.
     $D train --exp-name lora_v1 --steps 10000
     DOCKER_ARGS="-p 127.0.0.1:8000:8000" $D serve --exp-name lora_v1 --step 9999
 
+**v5: touch and a coloured target** (`--actions tactile`, run in progress). Joint position
+actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
+state carries the hand's touch as well: 12 values, a contact flag and the force / 10 N for the
+palm and each finger (`rack_task.Scene.touch`, from MuJoCo's contacts), already in 0..1 and
+normalized by a fixed identity range. The target is named by what the cameras see, not by
+its row and column: its cap is red, blue, white or black, two other tubes get the other
+colours, and an orange frame marks the destination hole ("take the tube with the black cap
+and put it into the hole marked in orange"). Demonstrations: 600 with random pushes before
+the grasp (`--push --colors`), 542 kept, the last 30 held out at conversion: 512 episodes,
+140 609 frames. Training: 20 000 steps, a checkpoint every 2000.
+
+Each checkpoint on the 52 episodes above, touch on, and with zeros sent instead of the touch
+(off: does the policy use it?). Nearest cap: closest the pinch point came to the target cap.
+
+| step | touch | success | in the hole | tube picked | no other tube touched | nearest cap, median | within 10 mm |
+|---|---|---|---|---|---|---|---|
+| 2000 | on / off | 0 / 0 | 0 / 0 | 1 / 0 | 12 / 14 | 34.5 / 38.0 mm | 8 / 6 |
+| 4000 | on / off | 0 / 0 | 0 / 0 | 4 / 3 | 15 / 18 | 26.9 / 28.5 mm | 12 / 9 |
+| 4000, again, filmed | on | 0 | 0 | 7 | 13 | 24.8 mm | 12 |
+| 8000 | on / off | 0 / 0 | 0 / 0 | 0 / 0 | 23 / 22 | 30.8 / 27.7 mm | 6 / 6 |
+| 10000 | on | 0 | 0 | 1 | 4 | 11.8 mm | 23 |
+| 12000 | on / off | 0 / 0 | 1 / 0 | 5 / 2 | 10 / 9 | 14.5 / 12.7 mm | 13 / 21 |
+
+The policy samples (flow matching noise), so a rerun of the same checkpoint differs (4000).
+By 10000 the hand finds the right cap (horizontal median 8 mm) but closes on it without
+holding it and knocks the tubes around; 12000 holds it more often. Video, 12000, the tube in
+the hole, not a success only for two light contacts (0.12 N and 0.32 N) with neighbouring
+tubes: `docs/media/pi05_lora_v5_12000_in_hole.mp4` (15 fps, real time).
+
+v6 (`--actions tactile_v6`) is v5 with demonstrations also pushed with the tube in hand
+(`--push-late`: lift, hold, carry and alignment over the hole, none during the insertion):
+600 recorded, 521 kept.
+
 ## Lab rack and BD Vacutainer tubes
 
 `src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both
