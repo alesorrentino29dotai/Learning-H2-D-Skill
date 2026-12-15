@@ -347,7 +347,7 @@ median of the closest the pinch point came to the target cap (measured from v4 o
 | v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
 | v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
 | v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 19999: 26 lifted, nearest cap 6 mm; 16000: 21 lifted, released 39 mm from the hole; 12000: 1 in the hole (light contacts) | finds the right cap, and from 16000 grasps and carries it; lets it go 39 to 66 mm (median) from the hole, often tilted; 0 successes |
-| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | in training: three learning rates (5e-4, 1e-4, 2.5e-5) to step 4000, the best one on to 20000 | |
+| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | step 4000 at three learning rates: 0 lifted (5e-4), 6 (1e-4), 4 (2.5e-5); one of the last two on to 20000 | 5e-4 breaks the policy (the arm goes up to the head); 1e-4 and the default are not told apart by 52 episodes, the default has the lower held-out error |
 
 **v5: touch and a coloured target** (`--actions tactile`, 20 000 steps). Joint position
 actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
@@ -424,8 +424,49 @@ kinds of evidence per arm, side by side in `python3 isaac/lr_probe.py`:
 
 The arm that goes on to 20000 steps: the one with the most tubes lifted if it leads by 8 of
 52 or more (less is not told apart: v5's step 4000 gave 4 and 7 on two runs); else the hand
-closest to the cap if by more than 3 mm; else the lowest held-out error; else the lower rate.
+closest to the cap if by more than 3 mm and also closer episode by episode (sign test on the
+52 scenes the arms share, p < 0.05); else the lowest held-out error; else the lower rate.
 An arm whose loss is not finite is out.
+
+Step 4000, 52 episodes with the touch on, 30 held-out demonstrations (2026-12-15):
+
+| | 5e-4 | 1e-4 | 2.5e-5 (default) |
+|---|---|---|---|
+| loss at 500 / 1000 / 2000 / 4000 | 0.0136 / 0.0311 / 0.0104 / 0.0083 | 0.0144 / 0.0093 / 0.0060 / 0.0038 | 0.0204 / 0.0111 / 0.0061 / 0.0035 |
+| held out, arm error of the 8 actions run (holding still: 41.5 mrad) | 26.6 mrad | 19.0 mrad | 14.1 mrad |
+| held out, last third of the episode | 17.9 mrad | 14.9 mrad | 6.8 mrad |
+| lifted (over 10 cm) | 0 (0) | 6 (5) | 4 (3) |
+| nearest cap, median | 115.4 and 98.4 mm (two evaluations) | 37.9 mm | 74.3 mm |
+| within 10 mm of the cap | 0 | 8 | 4 |
+| never within 80 mm of the cap | 43 and 40 | 14 | 23 |
+| in the hole | 0 | 0 | 0 |
+
+- 5e-4 is too high here. The loss jumps to 0.067 at step 950, where the rate reaches its peak,
+  and ends at twice the other arms'. In about 40 of 52 episodes the arm ends at shoulder or head
+  height, a motion no demonstration has; with 1e-4 that happens in one episode.
+- 1e-4 and the default are not told apart by the rollouts. 1e-4 lifts 6 against 4 and its
+  median distance to the cap is half, but it comes closer in 29 of the 51 scenes where the two
+  differ (sign test p = 0.40), and the median of 52 such distances moves by itself: the same
+  5e-4 checkpoint gave 115.4 and 98.4 mm.
+- The held-out error does separate them, and it repeats (26.58 and 26.59 mrad on the two 5e-4
+  evaluations): the default is at 14.1 mrad against 19.0, with the gap in the middle and last
+  third of the episode (grasp, carry, insertion), not in the approach (17.1 against 17.0).
+  It is an open-loop number: how much of it carries to the rollouts is not known.
+- With the default rate v6 at 4000 comes less close to the cap than v5 did at 4000 (74 against
+  26 mm; closer in 8 of 52 scenes), on a dataset of about the same size (147 322 against
+  140 609 frames). One run each, and v5's own early checkpoints went up and down (4 and 7 lifted
+  at 4000, none at 8000), so this is not yet a statement about the v6 demonstrations.
+
+The episode-by-episode test was added to the rule after these numbers were in, when the second
+5e-4 evaluation showed how much the median moves. As first written (3 mm on the median alone)
+the rule chose 1e-4, and the chain resumed that arm at 17:00 on 15 Dec; with the test it is
+the default, on the held-out error.
+
+The 5e-4 arm was evaluated twice because the evaluation moved: first from the local PC through
+the SSH tunnel, then on rbsn-ws itself (`ON_SERVER=1`, clients in the `h2d_client` image,
+`client.Dockerfile`), where the 1e-4 and default arms were evaluated. Checked before using it:
+the first frames of three demonstrations rendered there differ from the stored ones by one grey
+level at most, and three demonstrations replayed there give the same numbers as locally.
 
 ## Lab rack and BD Vacutainer tubes
 

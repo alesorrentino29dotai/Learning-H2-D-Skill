@@ -1,7 +1,7 @@
 """The v6 learning-rate probes side by side, and the one that goes on to 20000 steps.
 
     python3 isaac/lr_probe.py            # the table, from what is there so far
-    python3 isaac/lr_probe.py --choose   # prints "<exp>|<--lr x>" for the chain (isaac/build/chain_v6e.sh)
+    python3 isaac/lr_probe.py --choose   # prints "<exp>|<--lr x>" for the chain (isaac/build/chain_v6s.sh on rbsn-ws)
 
 The same data and 4000 steps at three peak learning rates. Per arm, three kinds of evidence:
 
@@ -19,8 +19,12 @@ Choice (`choose`), in this order:
   2. most tubes lifted, if it leads by LIFT_NOISE or more: on 52 episodes two arms at about 20 %
      differ by 4 episodes of standard error, and v5's step 4000 gave 4 and 7 on two runs.
   3. else, among the arms within LIFT_NOISE of the most lifted: the hand closest to the cap
-     (median), if by more than CAP_NOISE (the same v5 checkpoint: 26.9 and 24.8 mm).
-  4. else the lowest held-out arm error; then the lower learning rate.
+     (median), if by more than CAP_NOISE (the same v5 checkpoint: 26.9 and 24.8 mm) and if it
+     is also closer episode by episode: the arms run the same 52 scenes, a sign test on them
+     has to give p < SIGN_P. The median alone is not enough: the 5e-4 checkpoint evaluated
+     twice gave 115.4 and 98.4 mm (added 15 Dec, after that second evaluation).
+  4. else the lowest held-out arm error, which repeats (26.58 and 26.59 mrad on those two
+     evaluations); then the lower learning rate.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ STEP = 4000
 MARKS = (500, 1000, 2000, 4000)
 LIFT_NOISE = 8   # episodes of 52: about two standard errors of a difference
 CAP_NOISE = 3.0  # mm, nearest-cap median
+SIGN_P = 0.05    # two-sided sign test on the episodes two arms share
 LINE = re.compile(r"Step (\d+): grad_norm=([\w.+-]+), loss=([\w.+-]+)")
 
 
@@ -68,7 +73,16 @@ def arm(exp: str) -> dict:
         a["eval"] = json.load(open(f"{out}/summary.json"))
         rs = [r for f in sorted(glob.glob(f"{out}/s*/results.json")) for r in json.load(open(f))["results"]]
         a["eval"]["high"] = sum(r["max_lift_m"] > 0.10 for r in rs)
+        a["caps"] = {(r["spec"]["seed"], r["episode"]): r["nearest_cap_mm"] for r in rs if "nearest_cap_mm" in r}
     return a
+
+
+def sign_test(a: dict, b: dict) -> tuple[int, int, float]:
+    """Episodes both arms ran where a's hand came closer to the cap than b's, of how many, two-sided p."""
+    shared = [k for k in a.get("caps", {}) if k in b.get("caps", {}) and a["caps"][k] != b["caps"][k]]
+    wins, n = sum(a["caps"][k] < b["caps"][k] for k in shared), len(shared)
+    tail = sum(math.comb(n, i) for i in range(max(wins, n - wins), n + 1)) / 2 ** n if n else 1.0
+    return wins, n, min(1.0, 2 * tail)
 
 
 def choose(arms: list[dict]) -> tuple[dict | None, list[str]]:
@@ -90,11 +104,24 @@ def choose(arms: list[dict]) -> tuple[dict | None, list[str]]:
     if len(close) == 1:
         return close[0], why + [f"{close[0]['exp']}: lifted {top}, at least {LIFT_NOISE} more than any other arm"]
     why.append("lifted: " + ", ".join(f"{a['exp']} {a['eval']['picked']}" for a in close) + f" are within {LIFT_NOISE} episodes, not told apart")
-    cap = min(a["eval"].get("nearest_cap_mm_median", math.inf) for a in close)
-    near = [a for a in close if a["eval"].get("nearest_cap_mm_median", math.inf) <= cap + CAP_NOISE]
+    median = lambda a: a["eval"].get("nearest_cap_mm_median", math.inf)  # noqa: E731
+    first = min(close, key=median)
+    near = [first]
+    for a in close:
+        if a is first:
+            continue
+        wins, n, p = sign_test(first, a)
+        if median(a) <= median(first) + CAP_NOISE:
+            near.append(a)
+            why.append(f"nearest cap: {a['exp']} {median(a)} mm is within {CAP_NOISE} mm of {first['exp']} {median(first)} mm")
+        elif p >= SIGN_P:
+            near.append(a)
+            why.append(f"nearest cap: {first['exp']} {median(first)} mm against {a['exp']} {median(a)} mm, but closer in only "
+                       f"{wins} of the {n} episodes they share (sign test p = {p:.2f}): not told apart")
+        else:
+            why.append(f"nearest cap: {first['exp']} {median(first)} mm against {a['exp']} {median(a)} mm, closer in {wins} of {n} episodes (p = {p:.3f})")
     if len(near) == 1:
-        return near[0], why + [f"{near[0]['exp']}: nearest cap {cap} mm, more than {CAP_NOISE} mm closer than the others"]
-    why.append("nearest cap: " + ", ".join(f"{a['exp']} {a['eval'].get('nearest_cap_mm_median')}" for a in near) + f" mm are within {CAP_NOISE} mm")
+        return first, why + [f"{first['exp']}: the hand closest to the cap"]
     if all("holdout" in a for a in near):
         best = min(near, key=lambda a: (a["holdout"]["arm_mrad_8"], a["lr"]))
         return best, why + [f"{best['exp']}: lowest held-out arm error, {best['holdout']['arm_mrad_8']} mrad"]
