@@ -403,9 +403,9 @@ tell. From here on each episode also saves `hole_offset_mm`, `bottom_above_base_
 
 Sparse rack (`SPARSE=1`: only the target and the two coloured distractors, the same 52
 episodes): 4 lifted instead of 26, the hand 31.8 mm from the cap (median) instead of 6.1.
-The crowd of tubes was not what made the task hard for this policy: it was trained on the
-half-full rack only, and without it it no longer finds the cap. A fair test of an easier
-rack needs demonstrations recorded in it.
+This does not say whether the crowd of tubes makes the task hard: the policy was trained on
+the half-full rack only, and in a scene it has never seen it no longer finds the cap. A
+fair test of an easier rack needs demonstrations recorded in it.
 
 v6 (`--actions tactile_v6`) is v5 with demonstrations also pushed with the tube in hand
 (`--push-late`: lift, hold, carry and alignment over the hole, none during the insertion):
