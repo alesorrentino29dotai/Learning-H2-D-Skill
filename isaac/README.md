@@ -471,9 +471,8 @@ level at most, and three demonstrations replayed there give the same numbers as 
 ### 1e-4 on to 20000
 
 The 1e-4 arm was kept for the full run. That was a decision by hand, against the corrected
-rule: 1e-4 lifted more and came closer to the cap at 4000, and v5 at the default rate needed
-16000 steps before it lifted tubes regularly. The default arm stopped at its checkpoint 4000,
-so the two rates are not compared beyond that step.
+rule, on the rollouts at 4000, where 1e-4 lifted more and came closer to the cap. The default
+arm stopped at its checkpoint 4000, so the two rates are not compared beyond that step.
 
 Training paused once, at checkpoint 12000, for an evaluation (12 minutes), and resumed from it.
 Same 52 scenes as every evaluation above; the v5 columns are the v5 run at the default rate, so
