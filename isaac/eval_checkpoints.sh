@@ -7,6 +7,9 @@
 #   ACTIONS=tactile_v6 isaac/eval_checkpoints.sh lora_v6                (same, demonstrations pushed with the tube in hand)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
+#   ON_SERVER=1 HOLDOUT=/work/demos_v6 isaac/eval_checkpoints.sh ...    run on rbsn-ws itself, from the
+# repository cloned at ~/h2d/isaac_work/repo: no SSH and no tunnel, the clients in the h2d_client
+# image (isaac/client.Dockerfile). The 300 kB of images per request then stay on that machine.
 set -u
 EXP=$1; shift
 ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
@@ -22,6 +25,13 @@ OVERVIEW=${OVERVIEW:-1}
 HOLDOUT=${HOLDOUT:-}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
+if [ -n "${ON_SERVER:-}" ]; then
+  remote() { (cd ~ && bash -c "$1"); }
+  PY="docker run --rm --gpus all --network host -v $HOME/h2d/isaac_work:/work -w /work/repo/isaac -e PYTHONPATH=/work/repo/isaac:/work/repo/src h2d_client python"
+else
+  remote() { ssh rbsn-ws "$1"; }
+  PY="uv run --extra pi --extra robotskills python"
+fi
 case $ACTIONS in
   position) CONFIG=pi05_h2d_rack_pos_lora; CLIENT="--actions position" ;;
   tactile) CONFIG=pi05_h2d_rack_tac_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
@@ -31,29 +41,30 @@ esac
 [ -n "$SPARSE" ] && CLIENT="$CLIENT --sparse"
 [ "$OVERVIEW" = 1 ] && CLIENT="$CLIENT --overview"
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
-STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
+STEPS=${*:-$(remote "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
   out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$([ -n "$SPARSE" ] && echo _sparse)$TAG
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
-  ssh rbsn-ws "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
+  remote "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
-  until ssh rbsn-ws "docker logs h2d_serve 2>&1 | grep -q 'server listening' || ! docker ps -q -f name=h2d_serve | grep -q ."; do sleep 10; done
-  ssh rbsn-ws "docker ps -q -f name=h2d_serve | grep -q ." || { echo "$step: server failed"; ssh rbsn-ws "docker logs h2d_serve 2>&1 | tail -5"; continue; }
-  ssh -N -L 8000:localhost:8000 rbsn-ws 2> $out.tunnel.log & tunnel=$!
+  until remote "docker logs h2d_serve 2>&1 | grep -q 'server listening' || ! docker ps -q -f name=h2d_serve | grep -q ."; do sleep 10; done
+  remote "docker ps -q -f name=h2d_serve | grep -q ." || { echo "$step: server failed"; remote "docker logs h2d_serve 2>&1 | tail -5"; continue; }
+  tunnel=
+  [ -n "${ON_SERVER:-}" ] || { ssh -N -L 8000:localhost:8000 rbsn-ws 2> $out.tunnel.log & tunnel=$!; }
   for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null && break; sleep 2; done  # the tunnel can take a while
-  (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null || { echo "$step: tunnel failed: $(tail -1 $out.tunnel.log)"; kill $tunnel; ssh rbsn-ws "docker rm -f h2d_serve >/dev/null"; continue; }
+  (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null || { echo "$step: port 8000 failed: $(tail -1 $out.tunnel.log 2>/dev/null)"; [ -n "$tunnel" ] && kill $tunnel; remote "docker rm -f h2d_serve >/dev/null"; continue; }
   for s in 0 1 2 3; do
-    PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes $EPISODES --seed $((SEED + s)) \
+    PYTHONPATH=. $PY pi05_mujoco.py $out/s$s --episodes $EPISODES --seed $((SEED + s)) \
       $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $VIDEOS > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")
   if [ -n "$HOLDOUT" ] && [[ $ACTIONS == tactile* ]]; then  # the same server on the demonstrations kept out of training
-    PYTHONPATH=. uv run --extra pi --extra robotskills python holdout_error.py $HOLDOUT $out/holdout.json \
+    PYTHONPATH=. $PY holdout_error.py $HOLDOUT $out/holdout.json \
       --indices ${HOLDOUT_INDICES:-build/holdout_tac6.json} 2> $out.holdout.log || echo "$step: holdout failed"
   fi
-  kill $tunnel
-  ssh rbsn-ws "docker rm -f h2d_serve >/dev/null"
+  [ -n "$tunnel" ] && kill $tunnel
+  remote "docker rm -f h2d_serve >/dev/null"
   python3 - "$out" "$step" <<'EOF'
 import glob, json, sys
 rs = [r for f in sorted(glob.glob(f"{sys.argv[1]}/s*/results.json")) for r in json.load(open(f))["results"]]
