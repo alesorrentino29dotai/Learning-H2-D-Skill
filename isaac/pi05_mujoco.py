@@ -17,7 +17,8 @@ client, what the controller did (it should succeed as the controller did).
 Metrics per episode: tube in the hole (rack_task / labware.seated), tube lifted more than
 2 cm, contacts of the hand or the tube with any other tube, time. Success: in the hole and
 nothing else touched. Writes `episode_<n>.mp4` (scene | wrist camera, as the policy sees
-them) for the first `--videos`, and `results.json`; prints one RESULT line.
+them) for the first `--videos`, and `results.json`; prints one RESULT line. `--overview`:
+also `episode_<n>_overview.mp4`, the robot's whole upper body at the rack (rack_task.OVERVIEW).
 """
 
 from __future__ import annotations
@@ -69,13 +70,13 @@ class ReplayPolicy:
 
 
 def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, max_time: float = T.MAX_TIME,
-            positions: bool = False, open_loop: int = OPEN_LOOP, tactile: str = "none") -> dict:
+            positions: bool = False, open_loop: int = OPEN_LOOP, tactile: str = "none", overview: bool = False) -> dict:
     scene = T.Scene(spec)
     prompt = T.prompt(spec)
     q = scene.robot.observe().q
     motors = T.DroidMotors(scene, q, positions)
     font = ImageFont.load_default(size=14)
-    chunk, used, latencies, frames, tick = None, open_loop, [], [], 0
+    chunk, used, latencies, frames, wide, tick = None, open_loop, [], [], [], 0
     cap = scene.m.geom("tube_target_cap").id
     point = np.array(scene.config["site_point"])
     nearest = (np.inf, np.inf)  # closest the pinch point came to the target tube's cap: 3D, horizontal (m)
@@ -108,6 +109,12 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
                 draw.rectangle([0, 0, 1280, 20], fill=(0, 0, 0))
                 draw.text((6, 2), f"{label} | t {scene.d.time:4.1f} s | \"{prompt}\"", fill=(255, 255, 255), font=font)
                 frames.append(np.asarray(frame))
+                if overview:
+                    frame = Image.fromarray(scene.overview())
+                    draw = ImageDraw.Draw(frame)
+                    draw.rectangle([0, 0, frame.width, 20], fill=(0, 0, 0))
+                    draw.text((6, 2), f"{label} | t {scene.d.time:4.1f} s", fill=(255, 255, 255), font=font)
+                    wide.append(np.asarray(frame))
         scene.step(motors.commands(obs.q))
         tick += 1
     result = {"episode": index, "spec": spec, "prompt": prompt, **scene.result(), "queries": len(latencies),
@@ -116,6 +123,8 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
     result["success"] = bool(result["in_hole"] and not result["touched_others"])
     if video and frames:
         iio.imwrite(out / f"episode_{index}.mp4", np.stack(frames), fps=T.POLICY_HZ, codec="libx264")
+    if wide:
+        iio.imwrite(out / f"episode_{index}_overview.mp4", np.stack(wide), fps=T.POLICY_HZ, codec="libx264")
     scene.close()
     return result
 
@@ -135,6 +144,7 @@ def main() -> None:
     parser.add_argument("--open-loop", type=int, default=OPEN_LOOP, help="actions run from each chunk before asking again")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     parser.add_argument("--sparse", action="store_true", help="rack empty but for the target and the distractors")
+    parser.add_argument("--overview", action="store_true", help="also film the robot's whole upper body (episode_<n>_overview.mp4)")
     parser.add_argument("--tactile", choices=["none", "on", "off"], default="none",
                         help="send the touch (v5 policies); off: send zeros, an ablation")
     args = parser.parse_args()
@@ -151,7 +161,8 @@ def main() -> None:
                 actions = actions[moving(demo["actions"])]
             res = episode(ReplayPolicy(actions, positions, args.open_loop), r["spec"], r["index"], args.out,
                           len(results) < args.videos, "replay of the scripted demo",
-                          max_time=len(actions) / T.POLICY_HZ + 1.0, positions=positions, open_loop=args.open_loop)
+                          max_time=len(actions) / T.POLICY_HZ + 1.0, positions=positions, open_loop=args.open_loop,
+                          overview=args.overview)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)
     else:
@@ -161,7 +172,7 @@ def main() -> None:
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
             res = episode(policy, T.sample_spec(rng, args.colors) | ({"sparse": True} if args.sparse else {}), i, args.out, i < args.videos, args.label,
-                          positions=positions, open_loop=args.open_loop, tactile=args.tactile)
+                          positions=positions, open_loop=args.open_loop, tactile=args.tactile, overview=args.overview)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)
         policy.close()

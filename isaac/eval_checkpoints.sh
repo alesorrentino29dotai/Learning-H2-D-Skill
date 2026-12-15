@@ -15,6 +15,8 @@ ACTIONS=${ACTIONS:-velocity}; OPEN_LOOP=${OPEN_LOOP:-8}
 EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _test$SEED)
 # VIDEOS: episodes filmed per client (default: all of them, ~1.7 MB each)
 VIDEOS=${VIDEOS:-$EPISODES}
+# OVERVIEW: also film the robot's whole upper body, episode_<n>_overview.mp4 (~0.4 MB each); 0: do not
+OVERVIEW=${OVERVIEW:-1}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
 case $ACTIONS in
@@ -24,6 +26,7 @@ case $ACTIONS in
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
 [ -n "$SPARSE" ] && CLIENT="$CLIENT --sparse"
+[ "$OVERVIEW" = 1 ] && CLIENT="$CLIENT --overview"
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(ssh rbsn-ws "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"

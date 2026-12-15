@@ -50,6 +50,8 @@ CAP_COLORS = {"red": (0.85, 0.08, 0.08, 1.0), "blue": (0.10, 0.30, 0.95, 1.0),
 DISTRACTORS = 2
 MARKER = ("orange", (1.0, 0.50, 0.0, 1.0))
 TOP_CAMERA = {"elevation": -55.0, "distance": 0.5}
+# the robot's whole upper body and the rack, from its front right: for the videos, no policy sees it
+OVERVIEW = {"lookat": [0.25, -0.05, 1.10], "distance": 1.45, "azimuth": 150.0, "elevation": -15.0, "size": (480, 640)}
 
 # Touch for the policy (v5): the normal contact force on each part of the right hand (palm and
 # the five fingers) from anything that is not the hand, as a contact flag and a force on a fixed
@@ -137,7 +139,7 @@ class Scene:
 
         cam, jitter = G.RACK["camera"] | (TOP_CAMERA if "cap" in spec else {}), spec["camera"]
         m.vis.global_.fovy = cam["fovy"]
-        self.renderer = mujoco.Renderer(m, HEIGHT, WIDTH)
+        self.renderer, self.wide = mujoco.Renderer(m, HEIGHT, WIDTH), None
         self.scene_cam, self.hand_cam = mujoco.MjvCamera(), mujoco.MjvCamera()
         self.scene_cam.lookat[:] = np.array(cam["lookat"]) + jitter["lookat"]
         self.scene_cam.distance = cam["distance"] + jitter["distance"]
@@ -151,6 +153,16 @@ class Scene:
         wrist_camera(self.hand_cam, self.kin.fk(q)[self.config["site_link"]], np.array(self.config["site_point"]))
         self.renderer.update_scene(self.d, camera=self.hand_cam)
         return scene, self.renderer.render().copy()
+
+    def overview(self) -> np.ndarray:
+        """The robot's whole upper body and the rack (OVERVIEW), 480 x 640."""
+        if self.wide is None:
+            self.wide, self.wide_cam = mujoco.Renderer(self.m, *OVERVIEW["size"]), mujoco.MjvCamera()
+            self.wide_cam.lookat[:] = OVERVIEW["lookat"]
+            self.wide_cam.distance, self.wide_cam.azimuth, self.wide_cam.elevation = (
+                OVERVIEW[k] for k in ("distance", "azimuth", "elevation"))
+        self.wide.update_scene(self.d, camera=self.wide_cam)
+        return self.wide.render().copy()
 
     def touch(self) -> np.ndarray:
         """12 values: contact flag (over 10 g, the Dex5 sensor's threshold) of palm, thumb .. little, then
@@ -194,6 +206,8 @@ class Scene:
 
     def close(self) -> None:
         self.renderer.close()
+        if self.wide is not None:
+            self.wide.close()
 
 
 class DroidMotors:
