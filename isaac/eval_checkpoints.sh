@@ -52,6 +52,8 @@ s = {"step": int(sys.argv[2]), "episodes": n, "success": sum(r["success"] for r 
 near = sorted(r["nearest_cap_mm"] for r in rs if "nearest_cap_mm" in r)
 if near:  # closest the pinch point came to the target cap: median, and episodes within 1 cm
     s |= {"nearest_cap_mm_median": near[len(near) // 2], "within_10mm": sum(d <= 10 for d in near)}
+if any("seated_cell" in r for r in rs):  # taken out and left standing in a hole that is not the marked one
+    s["other_hole"] = sum(r.get("seated_cell") not in (None, r["spec"]["hole"], r["spec"]["pick"]) for r in rs)
 json.dump(s, open(f"{sys.argv[1]}/summary.json", "w"))
 print("RESULT " + json.dumps(s), flush=True)
 EOF

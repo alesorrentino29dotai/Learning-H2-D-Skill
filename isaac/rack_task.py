@@ -176,10 +176,20 @@ class Scene:
         d, m = self.d, self.m
         bottom = d.qpos[self.obj_q:self.obj_q + 3]
         axis = d.xmat[m.body(self.body).id].reshape(3, 3)[:, 2]
-        seated = L.seated(bottom, axis, self.place["hole"], self.place["base_z"], self.place["tube_diameter"])
+        hole, base_z, diameter = np.array(self.place["hole"]), self.place["base_z"], self.place["tube_diameter"]
+        seated = L.seated(bottom, axis, hole, base_z, diameter)
+        # where the tube ended: from the marked hole (x y, the rack's axes are the world's), above the
+        # rack's base, and the cell it stands in if it is seated in a hole, the marked one or another
+        spec = L.RACK_D13
+        centers = spec.hole_centers() + hole - spec.hole_centers()[self.spec["hole"][0] * spec.cols + self.spec["hole"][1]]
+        cell = int(np.argmin(np.linalg.norm(centers - bottom[:2], axis=1)))
+        in_cell = L.seated(bottom, axis, centers[cell], base_z, diameter)["in_hole"]
         return {"time_s": round(float(d.time), 2), "max_lift_m": round(self.top_z - self.start_z, 3),
                 "picked": self.top_z - self.start_z > 0.02,
-                "hole_error_mm": round(1000 * float(np.linalg.norm(bottom[:2] - self.place["hole"])), 2),
+                "hole_error_mm": round(1000 * float(np.linalg.norm(bottom[:2] - hole)), 2),
+                "hole_offset_mm": [round(1000 * float(v), 2) for v in bottom[:2] - hole],
+                "bottom_above_base_mm": round(1000 * float(bottom[2] - base_z), 2),
+                "seated_cell": list(divmod(cell, spec.cols)) if in_cell else None,
                 **seated, "touched_others": {k: round(v, 2) for k, v in self.robot.collisions.items()}}
 
     def close(self) -> None:
