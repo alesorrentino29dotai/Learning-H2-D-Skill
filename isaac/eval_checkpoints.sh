@@ -40,8 +40,9 @@ for step in $STEPS; do
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
   until ssh rbsn-ws "docker logs h2d_serve 2>&1 | grep -q 'server listening' || ! docker ps -q -f name=h2d_serve | grep -q ."; do sleep 10; done
   ssh rbsn-ws "docker ps -q -f name=h2d_serve | grep -q ." || { echo "$step: server failed"; ssh rbsn-ws "docker logs h2d_serve 2>&1 | tail -5"; continue; }
-  ssh -N -L 8000:localhost:8000 rbsn-ws & tunnel=$!
-  sleep 3
+  ssh -N -L 8000:localhost:8000 rbsn-ws 2> $out.tunnel.log & tunnel=$!
+  for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null && break; sleep 2; done  # the tunnel can take a while
+  (exec 3<>/dev/tcp/127.0.0.1/8000) 2>/dev/null || { echo "$step: tunnel failed: $(tail -1 $out.tunnel.log)"; kill $tunnel; ssh rbsn-ws "docker rm -f h2d_serve >/dev/null"; continue; }
   for s in 0 1 2 3; do
     PYTHONPATH=. uv run --extra pi --extra robotskills python pi05_mujoco.py $out/s$s --episodes $EPISODES --seed $((SEED + s)) \
       $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $VIDEOS > $out.s$s.log 2>&1 &
@@ -57,6 +58,8 @@ for step in $STEPS; do
 import glob, json, sys
 rs = [r for f in sorted(glob.glob(f"{sys.argv[1]}/s*/results.json")) for r in json.load(open(f))["results"]]
 n = len(rs)
+if not n:  # no client finished: nothing to summarise, and the step stays to be done
+    sys.exit(f"{sys.argv[2]}: failed, no episodes (see {sys.argv[1]}.s*.log)")
 s = {"step": int(sys.argv[2]), "episodes": n, "success": sum(r["success"] for r in rs), "in_hole": sum(r["in_hole"] for r in rs),
      "picked": sum(r["picked"] for r in rs), "clean": sum(not r["touched_others"] for r in rs)}
 near = sorted(r["nearest_cap_mm"] for r in rs if "nearest_cap_mm" in r)
