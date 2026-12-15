@@ -17,6 +17,9 @@ EPISODES=${EPISODES:-13}; SEED=${SEED:-1000}; TAG=$([ "$SEED" = 1000 ] || echo _
 VIDEOS=${VIDEOS:-$EPISODES}
 # OVERVIEW: also film the robot's whole upper body, episode_<n>_overview.mp4 (~0.4 MB each); 0: do not
 OVERVIEW=${OVERVIEW:-1}
+# HOLDOUT: a demonstrations directory (from isaac/): also holdout_error.py on the episodes listed in
+# HOLDOUT_INDICES, the ones h2d_openpi.py convert --holdout kept out of the training set
+HOLDOUT=${HOLDOUT:-}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
 case $ACTIONS in
@@ -44,6 +47,10 @@ for step in $STEPS; do
       $CLIENT --open-loop $OPEN_LOOP --label "pi0.5 LoRA $EXP step $step" --videos $VIDEOS > $out.s$s.log 2>&1 &
   done
   wait $(jobs -p | grep -v "^$tunnel$")
+  if [ -n "$HOLDOUT" ] && [[ $ACTIONS == tactile* ]]; then  # the same server on the demonstrations kept out of training
+    PYTHONPATH=. uv run --extra pi --extra robotskills python holdout_error.py $HOLDOUT $out/holdout.json \
+      --indices ${HOLDOUT_INDICES:-build/holdout_tac6.json} 2> $out.holdout.log || echo "$step: holdout failed"
+  fi
   kill $tunnel
   ssh rbsn-ws "docker rm -f h2d_serve >/dev/null"
   python3 - "$out" "$step" <<'EOF'

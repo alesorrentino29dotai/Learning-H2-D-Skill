@@ -347,7 +347,7 @@ median of the closest the pinch point came to the target cap (measured from v4 o
 | v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
 | v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
 | v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 19999: 26 lifted, nearest cap 6 mm; 16000: 21 lifted, released 39 mm from the hole; 12000: 1 in the hole (light contacts) | finds the right cap, and from 16000 grasps and carries it; lets it go 39 to 66 mm (median) from the hole, often tilted; 0 successes |
-| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | in training: three learning rates (2.5e-5, 1e-4, 5e-4) to step 4000, the best one on to 20000 | |
+| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | in training: three learning rates (5e-4, 1e-4, 2.5e-5) to step 4000, the best one on to 20000 | |
 
 **v5: touch and a coloured target** (`--actions tactile`, 20 000 steps). Joint position
 actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
@@ -410,6 +410,22 @@ fair test of an easier rack needs demonstrations recorded in it.
 v6 (`--actions tactile_v6`) is v5 with demonstrations also pushed with the tube in hand
 (`--push-late`: lift, hold, carry and alignment over the hole, none during the insertion):
 600 recorded, 521 kept.
+
+v6 starts with a learning-rate probe: the same data (491 demonstrations, 30 kept out) to step
+4000 at three peak rates of openpi's cosine schedule, 5e-4 (Dexbotic's LoRA recipe for
+pi0.5), 1e-4 and the default 2.5e-5 that v1 to v5 used (`h2d_openpi.py train --lr`). Three
+kinds of evidence per arm, side by side in `python3 isaac/lr_probe.py`:
+
+- training: the loss at 500 / 1000 / 2000 / 4000 and the largest gradient norm (stable? how fast?);
+- held out: `holdout_error.py`, the error of the predicted actions on the 30 demonstrations the
+  arm never saw, in mrad over the arm joints, next to that of a policy that holds still. One
+  number per checkpoint with no rollout luck in it, but open loop;
+- rollouts: the 52 evaluation episodes, with a video of the whole robot (`--overview`).
+
+The arm that goes on to 20000 steps: the one with the most tubes lifted if it leads by 8 of
+52 or more (less is not told apart: v5's step 4000 gave 4 and 7 on two runs); else the hand
+closest to the cap if by more than 3 mm; else the lowest held-out error; else the lower rate.
+An arm whose loss is not finite is out.
 
 ## Lab rack and BD Vacutainer tubes
 
