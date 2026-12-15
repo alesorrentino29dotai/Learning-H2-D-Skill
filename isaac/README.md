@@ -346,10 +346,10 @@ median of the closest the pinch point came to the target cap (measured from v4 o
 | v2 | the controller's waits dropped from the dataset | 292 demos, 80 407 frames | 0 lifted at 2000 | still stops above the rack |
 | v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
 | v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
-| v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 16000: 21 lifted (median 15 cm), nearest cap 8 mm; 12000: 1 in the hole (light contacts) | finds the right cap, and by 16000 grasps and carries it; lets it go 39 mm (median) from the hole, often tilted |
-| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | not trained yet | |
+| v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 19999: 26 lifted, nearest cap 6 mm; 16000: 21 lifted, released 39 mm from the hole; 12000: 1 in the hole (light contacts) | finds the right cap, and from 16000 grasps and carries it; lets it go 39 to 66 mm (median) from the hole, often tilted; 0 successes |
+| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | in training: three learning rates (2.5e-5, 1e-4, 5e-4) to step 4000, the best one on to 20000 | |
 
-**v5: touch and a coloured target** (`--actions tactile`, run in progress). Joint position
+**v5: touch and a coloured target** (`--actions tactile`, 20 000 steps). Joint position
 actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
 state carries the hand's touch as well: 12 values, a contact flag and the force / 10 N for the
 palm and each finger (`rack_task.Scene.touch`, from MuJoCo's contacts), already in 0..1 and
@@ -372,6 +372,9 @@ Each checkpoint on the 52 episodes above, touch on, and with zeros sent instead 
 | 10000 | on | 0 | 0 | 1 | 4 | 11.8 mm | 23 |
 | 12000 | on / off | 0 / 0 | 1 / 0 | 5 / 2 | 10 / 9 | 14.5 / 12.7 mm | 13 / 21 |
 | 16000 | on / off | 0 / 0 | 0 / 0 | 21 / 14 | 11 / 4 | 8.0 / 7.0 mm | 29 / 31 |
+| 16000, 4 actions per chunk | on | 0 | 0 | 13 | 8 | 15.4 mm | 18 |
+| 19999 | on / off | 0 / 0 | 0 / 0 | 26 / 26 | 12 / 9 | 6.1 / 5.1 mm | 34 / 39 |
+| 19999, sparse rack | on | 0 | 0 | 4 | 17 | 31.8 mm | 6 |
 
 The policy samples (flow matching noise), so a rerun of the same checkpoint differs (4000).
 By 10000 the hand finds the right cap (horizontal median 8 mm) but closes on it without
@@ -386,6 +389,23 @@ closest, 6 mm from the hole but tilted 17 deg: `docs/media/pi05_lora_v5_16000_ne
 With the touch zeroed the hand gets as close to the cap (7 mm) but lifts 14 tubes instead of
 21 and touches the neighbours more (4 clean instead of 11): as at 12000, the policy uses the
 touch, though on 52 episodes the difference is not yet significant.
+
+Executing 4 of the 16 actions of a chunk instead of 8 before asking again (`OPEN_LOOP=4`,
+step 16000) is worse: 13 lifted, released 92 mm from the hole (median), tilt 25 deg.
+
+19999, the last checkpoint: 26 lifted, with and without the touch, and no better at the
+hole. Of the 26, released 66 mm from it (median; 39 mm at 16000), tilt 20 deg, 7 within
+20 mm (6 at 16000). The closest, 2.4 mm, lies on the rack (tilt 36 deg). Five episodes (3 with
+the touch, 2 without) leave the tube upright (under 4 deg) 15 to 19 mm from the marked hole,
+one pitch of the rack (18 x 19.2 mm): in the next hole or beside it, these results cannot
+tell. From here on each episode also saves `hole_offset_mm`, `bottom_above_base_mm` and
+`seated_cell`, and the summary counts `other_hole`.
+
+Sparse rack (`SPARSE=1`: only the target and the two coloured distractors, the same 52
+episodes): 4 lifted instead of 26, the hand 31.8 mm from the cap (median) instead of 6.1.
+The crowd of tubes was not what made the task hard for this policy: it was trained on the
+half-full rack only, and without it it no longer finds the cap. A fair test of an easier
+rack needs demonstrations recorded in it.
 
 v6 (`--actions tactile_v6`) is v5 with demonstrations also pushed with the tube in hand
 (`--push-late`: lift, hold, carry and alignment over the hole, none during the insertion):
