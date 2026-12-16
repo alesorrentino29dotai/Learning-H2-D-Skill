@@ -45,6 +45,13 @@ LIGHT_TILT = 15.0  # deg, of the elevation
 LIGHT_SCALE = (0.6, 1.4)
 SHADOW_P = 0.3
 HEADLIGHT_SCALE = (0.5, 1.5)
+# the shadow map of the turned lights: with MuJoCo's defaults (shadowclip 1 of the model's 2.6 m
+# extent, a 4096 map) about 1 randomized episode in 5 had floor and wall covered with isolated
+# dark dots (shadow acne; h2d_openpi.speckle 5 .. 37 per mille against v6's 2 .. 3.6). A smaller
+# shadow volume and a larger map take them away (6.4 .. 6.9 -> 1.7 .. 2.1 on three such episodes);
+# the renderer reads both when it is made, after apply
+SHADOW_CLIP = 0.3
+SHADOW_SIZE = 8192
 
 
 def sample(rng: np.random.Generator, lights: int = 3) -> dict:
@@ -103,4 +110,5 @@ def apply(m: mujoco.MjModel, rand: dict, body: str, arm: list[str]) -> None:
         m.light_castshadow[i] = light["shadow"]
     m.vis.headlight.ambient[:] = np.asarray(m.vis.headlight.ambient) * rand["headlight"]
     m.vis.headlight.diffuse[:] = np.asarray(m.vis.headlight.diffuse) * rand["headlight"]
+    m.vis.map.shadowclip, m.vis.quality.shadowsize = SHADOW_CLIP, SHADOW_SIZE
     mujoco.mj_setConst(m, mujoco.MjData(m))  # the subtree masses, after the tube's
