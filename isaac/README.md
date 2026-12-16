@@ -582,7 +582,7 @@ What the controller does at a takeover depends on what it finds (`dagger_demos.T
   tube held, and a tube held tilted in the air gets none (lifting from there failed 5 times of
   5 in a trial). The states are v6's: a policy trained on v7 will fail elsewhere.
 
-On rbsn-ws: `isaac/build/collect_v7.sh` (12 clients of 70 episodes on one policy server, spec
+On rbsn-ws: `isaac/collect_v7.sh` (12 clients of 70 episodes on one policy server, spec
 seeds 5000 to 5011; 43 minutes), then `h2d_openpi.py convert /work/demos_v6
 /work/demos_v7_grasp /work/dagger_v7/s0 ... --actions tactile_v7 --holdout 30` and `norm_stats`.
 
