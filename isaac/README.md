@@ -723,7 +723,9 @@ The scripted controller keeps fewer episodes: 33 of 40 without, 20 of 40 with (s
 grasp recipe, locally). Reset to nominal one group at a time: tube / rack contacts 29, latency 25,
 mass and damping 24, the hand's contacts 17. The stiff rack fails it the way Isaac does, but the
 kept share is about even over its range (5 of 12 stiffest, 8 of 15 softest), so the data covers
-it; `collect_v7r.sh` records twice v7's scripted episodes for that. Not checked yet: that v7r's
+it; `collect_v7r.sh` records twice v7's scripted episodes for that. On rbsn-ws, same seeds without
+and with `--rand`: scripted (seed 17) 17 and 13 kept of 24, takeovers of the v6 policy (seeds
+6000-6003, 6 each) 12 and 12 of 24. Not checked yet: that v7r's
 data makes a policy that does better, in MuJoCo or in Isaac.
 
 ## Lab rack and BD Vacutainer tubes
