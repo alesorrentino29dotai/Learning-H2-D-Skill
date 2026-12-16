@@ -627,6 +627,22 @@ the cap (median 23 mm against 7.5) and lifts one tube instead of three, and not 
 scenes: 13 scenes are too few to tell this from chance, the closed loop diverges from the first
 chunk on. The policy is not worse on everything in Isaac: it touches fewer other tubes.
 
+The same 13 scenes on Isaac's physics with MuJoCo's images of Isaac's state (`--images mujoco`)
+separate the two: the hand gets as close to the cap as in MuJoCo, and the lifts stay rare.
+
+| | MuJoCo | Isaac, Isaac images | Isaac, MuJoCo images |
+|---|---|---|---|
+| in the hole | 0 / 13 | 0 / 13 | 0 / 13 |
+| lifted | 3 / 13 | 1 / 13 | 1 / 13 (scene 0, dropped 201 mm from the hole) |
+| no other tube touched | 1 / 13 | 3 / 13 | 2 / 13 |
+| nearest cap, median | 7.5 mm | 23 mm | 8.6 mm |
+| within 10 mm of the cap | 8 / 13 | 3 / 13 | 7 / 13 |
+
+With MuJoCo's images the hand ends nearer the cap than with Isaac's on 10 of the 13 scenes. So
+the approach is lost to the images: a difference of 14 grey levels of 255, mostly shadows, that
+openpi's colour augmentation (brightness, contrast, saturation; crop and rotation on the scene
+camera) does not cover. What is left, one lift instead of three, is physics, as in the replays.
+
 What differs between the two simulators, and how much:
 
 - contact: MuJoCo's soft (penetrating, `solref`) against PhysX's rigid; this alone stops every
@@ -641,10 +657,10 @@ What differs between the two simulators, and how much:
 - robot: Isaac's base is fixed, torques are not clipped as in MuJoCo.
 
 Checked: scene, cameras (pose, field of view, clip planes), lights, the first frame after reset,
-replay of 12 demonstrations with two torsion settings, the policy on 13 scenes with Isaac images.
-Not checked: the policy with MuJoCo's images on Isaac's physics (`--images mujoco`, which would
-separate vision from physics), more than 13 scenes, contact offsets and solver iterations of
-PhysX, a one-frame render lag while moving.
+replay of 12 demonstrations with two torsion settings, the policy on 13 scenes with Isaac's images
+and with MuJoCo's. Not checked: more than 13 scenes, PhysX's solver iterations and contact offsets
+and the joints' damping and friction after the URDF import (all left at their defaults), a
+one-frame render lag while moving.
 
 ## Lab rack and BD Vacutainer tubes
 
