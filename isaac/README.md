@@ -715,7 +715,8 @@ to 60 deg, tilted up to 15 deg), strength and shadows of the three lights and th
 `--rand` in `record_pinch_demos.py` and `dagger_demos.py` turns it on, the spec keeps the draw
 under `"rand"`. The variant `tactile_v7r` of `h2d_openpi.py` trains on it, with noise on the
 training samples' state (0.01 rad) and touch (0.02 on the forces, 2 % of the flags flipped), not
-on served observations. `collect_v7r.sh` records and converts it all (no training). The ranges of
+on served observations. `collect_v7r.sh` records and converts it all, every episode randomized (no training); the
+evaluation scenes stay nominal, `--rand` is off by default. The ranges of
 mass, damping, latency and noise are estimates, not measured on the H2-D.
 
 The scripted controller keeps fewer episodes: 33 of 40 without, 20 of 40 with (seed 7, the v7

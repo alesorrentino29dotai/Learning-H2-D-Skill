@@ -5,8 +5,8 @@
 #   1. takeovers of LoRA v6 step 19999 (dagger_demos.py --rand), N clients on one policy server
 #   2. demonstrations pushed on the way down to the cap (record_pinch_demos.py --push-grasp --rand)
 #   3. demonstrations pushed with the tube in hand, v6's recipe (record_pinch_demos.py --push-late --rand)
-#   4. convert demos_v6 (not randomized: MuJoCo's nominal physics stays in the data) and 1-3
-#      to h2d/rack_pinch_tac7r, and its norm stats
+#   4. convert 1-3 to h2d/rack_pinch_tac7r, and its norm stats. All randomized: 3 takes the place of
+#      v6's demonstrations, and the nominal physics lies within the ranges (V6=1 adds demos_v6 as well)
 # An interrupted run goes on: both recorders skip the episodes already in episodes.jsonl.
 #   setsid nohup bash repo/isaac/collect_v7r.sh > collect_v7r.log 2>&1 &
 cd ~/h2d/isaac_work || exit 1
@@ -47,7 +47,8 @@ $RUN --name h2d_rec_v7r h2d_client sh -c \
 echo "late $(tail -1 demos_v7r_late.log | cut -c1-80)"
 echo "COLLECT DONE $(date '+%d %H:%M')"
 
-dirs="/work/demos_v6 /work/demos_v7r_grasp /work/demos_v7r_late"
+dirs="/work/demos_v7r_grasp /work/demos_v7r_late"
+[ "${V6:-0}" = 1 ] && dirs="/work/demos_v6 $dirs"
 for s in $(seq 0 $((N - 1))); do dirs="$dirs /work/dagger_v7r/s$s"; done
 echo "convert $(date '+%d %H:%M')"
 MEM_FRACTION=0.3 bash repo/isaac/openpi.sh convert $dirs --actions tactile_v7r --holdout 30 2>&1 | grep -viE "warn" | tail -25
