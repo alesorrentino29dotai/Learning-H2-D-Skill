@@ -509,6 +509,14 @@ and learning rate.
   with its bottom 20 mm above the rack base (`s1`, episode 2), and one seated upright in the
   hole next to its own (`s1`, episode 9).
 
+### Where the checkpoints are
+
+The checkpoints of v4, v5 and v6 (13 steps, 123 GB) are on the lab NAS, in
+`Alessandro/checkpoint`: one folder per version (`v4`, `v5`, `v6-lr2.5e-5`, `v6-lr1e-4`,
+`v6-lr5e-4`), one folder per step inside. `VERSIONS.md` there says what each version is, its
+results by step and how to load one again; `SHA256SUMS` lists the 457 files. Copied on 16 Dec
+2026 and every file read back from the NAS against its checksum.
+
 ## Lab rack and BD Vacutainer tubes
 
 `src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both
