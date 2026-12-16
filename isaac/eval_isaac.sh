@@ -13,13 +13,17 @@ MODE=$1; shift
 WORK=${WORK:-/root/h2d/isaac_work}                      # mounted as /work: the robot's USD, demonstrations, checkpoints
 HERE=$(cd "$(dirname "$0")/.." && pwd)                  # this copy of the repository, under $WORK
 BASE=$(dirname "$HERE"); IN=/work${HERE#"$WORK"}; CACHE=$BASE/cache
-JOBS=${JOBS:-4}; ACTIONS=${ACTIONS:-tactile_v6}; PORT=${PORT:-8001}; XLA_FRACTION=${XLA_FRACTION:-0.35}
+JOBS=${JOBS:-3}; ACTIONS=${ACTIONS:-tactile_v6}; PORT=${PORT:-8001}; XLA_FRACTION=${XLA_FRACTION:-0.35}
+# One Isaac Sim process takes 11 GB of RAM while it starts (1.3 GB of the GPU): 8 at a time ran the
+# 62 GB workstation out of memory and its OOM killer took host processes. So: few JOBS, and a limit on the
+# container's memory, so that too many processes kill each other and not the host's.
+MEMORY=${MEMORY:-48g}
 [ -n "$(docker ps -q -f name=h2d_lora)" ] && { echo "h2d_lora is running: no room on the GPU, nothing started"; exit 3; }
-mkdir -p "$CACHE"/{main,computecache,data} && chmod -R 777 "$CACHE" 2>/dev/null
+mkdir -p "$CACHE"/{main,computecache,data,kit} && chmod -R 777 "$CACHE" 2>/dev/null  # kit: 1.8 GB written at every start otherwise
 isaac() {  # pi05_isaac.py in the Isaac Sim container
-  docker run --rm --name "h2d_isaac_$TAG" --gpus all -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=N --network host \
+  docker run --rm --name "h2d_isaac_$TAG" --memory "$MEMORY" --memory-swap "$MEMORY" --gpus all -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=N --network host \
     -v "$WORK":/work -v "$CACHE/main":/isaac-sim/.cache -v "$CACHE/computecache":/isaac-sim/.nv/ComputeCache \
-    -v "$CACHE/data":/isaac-sim/.local/share/ov/data -e H2D_PYDEPS=${H2D_PYDEPS:-/work${BASE#"$WORK"}/pydeps} \
+    -v "$CACHE/data":/isaac-sim/.local/share/ov/data -v "$CACHE/kit":/isaac-sim/kit/cache -e H2D_PYDEPS=${H2D_PYDEPS:-/work${BASE#"$WORK"}/pydeps} \
     -e H2D_TMP=/work${BASE#"$WORK"}/out ${ENVS:-} \
     --entrypoint /isaac-sim/python.sh nvcr.io/nvidia/isaac-sim:6.0.1 "$IN/isaac/pi05_isaac.py" "$@"
 }

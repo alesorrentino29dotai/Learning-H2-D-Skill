@@ -551,6 +551,101 @@ The checkpoints of v4, v5 and v6 (13 steps, 123 GB) are on the lab NAS, in
 results by step and how to load one again; `SHA256SUMS` lists the 457 files. Copied on 16 Dec
 2026 and every file read back from the NAS against its checksum.
 
+### The same task in Isaac Sim (sim2sim, 16 Dec 2026)
+
+`rack_isaac.py` builds the episode of a spec in Isaac Sim 6.0.1: the same table, rack, tubes,
+caps and orange hole frame (from the MuJoCo model of the spec, built in the same process and never
+stepped), both 320x180 cameras, the 12 touch values (PhysX contact report on the hand's links) and
+`DroidMotors`' absolute joint targets at 15 Hz (PhysX on the CPU at 600 Hz). After every control
+period Isaac's state is copied into the MuJoCo model, so `pi05_mujoco.episode` (request, chunking,
+metrics) runs unchanged and MuJoCo renders the same state next to Isaac's images.
+`pi05_isaac.py` is the client (one Isaac process per episode), `compare_sim2sim.py` makes the
+tables and side-by-side images, `eval_isaac.sh` runs either on rbsn-ws:
+
+    JOBS=3 isaac/eval_isaac.sh replay /work/demos_v6 --episodes 12 --videos 2 --overview
+    JOBS=3 isaac/eval_isaac.sh policy lora_v6_lr1e-4 19999 --episodes 13 --seed 1000 --videos 3 --overview
+
+Each Isaac process takes 11 to 17 GB of RAM and 1.3 GB of the GPU, and 3 to 4 minutes to start.
+Eight at a time ran the 62 GB workstation out of memory (its OOM killer took desktop processes):
+keep `JOBS` at 3 or 4; the client's container is capped at `MEMORY` (48 GB by default). The
+policy server (`h2d_serve_isaac`, port 8001) takes 35 % of the GPU and 6.5 GB of RAM. With 3 jobs a
+40 s episode takes about 7 minutes; 13 scenes 27 minutes.
+
+**Images.** MuJoCo's colours are display values: in Isaac they are turned to linear, the tone map
+is linear, no auto exposure; floor texture, sky and the three lights come from the MuJoCo model,
+the light levels (`H2D_AMBIENT` 1.15, `H2D_LIGHT` 0.85) fitted on two renders. Same state, same
+camera: geometry matches; the mean absolute difference is 14 grey levels of 255 on the scene
+camera (1573 policy frames, 90th percentile 15) and 18 on the wrist camera (90th percentile 20).
+What is left: Isaac's shadows are soft and lighter, the table a little more orange, the hand's
+shading different, MuJoCo's checker floor aliased. Same layout, colours within a few per cent.
+
+**Replay of the scripted demonstrations, open loop** (`position_actions` of `demos_v6`, the first
+kept demonstrations of the file):
+
+| | MuJoCo | Isaac, torsion patch 0.25 x spec | Isaac, torsion patch 5 mm |
+|---|---|---|---|
+| demonstrations | 12 | 6 | 12 |
+| tube lifted | 12 | 6 | 11 |
+| tube in the hole | 10 | 0 | 0 |
+| no other tube touched | 11 | 0 | 5 |
+
+The arm follows the same targets within 9 mrad (median; up to 65 mrad in the first second), the
+pinch closes on the same frame (thumb and index in contact on 216 frames of ~310 in both), the
+pinch force Isaac reports is 1.3 to 1.7 times MuJoCo's in 5 of 6 demonstrations (equal in one).
+Lifted and carried, the tube hangs 3 to 6 degrees from vertical and 4 to 7 mm off its MuJoCo path
+(1 to 2 degrees in MuJoCo); over the hole it stops on the rack's top grid, 42 mm above the base
+(the top bars), where MuJoCo's slides down through 0.5 mm of clearance a side (14 mm hole, 13 mm
+tube). When the hand opens it falls over or off the table. The scripted demonstrations work only
+within MuJoCo's soft contacts; PhysX's rigid ones, with the same friction, do not let the tube in.
+
+**pi0.5 LoRA `lora_v6_lr1e-4` step 19999, 13 scenes of seed 1000**, Isaac physics and Isaac images,
+against `build/eval_lora_v6_lr1e-4_19999/s0`:
+
+| scene | MuJoCo | Isaac |
+|---|---|---|
+| 0: black (2, 5) to (1, 1) | not lifted, cap 18 mm, 11 contacts | not lifted, cap 30 mm, 10 contacts |
+| 1: blue (3, 8) to (3, 3) | not lifted, cap 4 mm, 1 contact | not lifted, cap 73 mm, 0 contacts |
+| 2: white (1, 6) to (4, 9) | not lifted, cap 12 mm, 6 contacts | not lifted, cap 31 mm, 3 contacts |
+| 3: black (2, 1) to (1, 7) | not lifted, cap 4 mm, 4 contacts | lifted 14 cm, dropped 257 mm from the hole, 1 contact |
+| 4: blue (3, 4) to (2, 0) | not lifted, cap 28 mm, 8 contacts | not lifted, cap 36 mm, 9 contacts |
+| 5: black (3, 9) to (4, 1) | not lifted, cap 5 mm, 0 contacts | not lifted, cap 23 mm, 3 contacts |
+| 6: red (4, 9) to (3, 0) | not lifted, cap 2 mm, 1 contact | not lifted, cap 36 mm, 0 contacts |
+| 7: black (1, 6) to (0, 0) | lifted 15 cm, off the table, 5 contacts | not lifted, cap 20 mm, 2 contacts |
+| 8: white (4, 8) to (0, 2) | not lifted, cap 4 mm, 2 contacts | not lifted, cap 32 mm, 5 contacts |
+| 9: red (0, 0) to (2, 4) | lifted 6 cm, off the table, 4 contacts | not lifted, cap 19 mm, 2 contacts |
+| 10: red (1, 0) to (1, 3) | not lifted, cap 9 mm, 4 contacts | not lifted, cap 2 mm, 0 contacts |
+| 11: red (1, 5) to (2, 0) | lifted 14 cm, off the table, 1 contact | not lifted, cap 23 mm, 1 contact |
+| 12: black (3, 7) to (2, 3) | not lifted, cap 26 mm, 4 contacts | not lifted, cap 5 mm, 5 contacts |
+| success / in the hole | 0 / 0 | 0 / 0 |
+| lifted | 3 / 13 | 1 / 13 |
+| no other tube touched | 1 / 13 | 3 / 13 |
+| nearest cap, median | 7.5 mm | 23 mm |
+| within 10 mm of the cap | 8 / 13 | 3 / 13 |
+
+Neither simulator puts a tube in its hole on these 13 scenes. In Isaac the hand gets less close to
+the cap (median 23 mm against 7.5) and lifts one tube instead of three, and not on the same
+scenes: 13 scenes are too few to tell this from chance, the closed loop diverges from the first
+chunk on. The policy is not worse on everything in Isaac: it touches fewer other tubes.
+
+What differs between the two simulators, and how much:
+
+- contact: MuJoCo's soft (penetrating, `solref`) against PhysX's rigid; this alone stops every
+  replayed demonstration on the rack's top grid. Not randomised in training: `sample_spec` draws
+  friction, torsional friction, the hand's gain, the rack's place and the cameras', not contact
+  softness, masses or damping;
+- torsional friction: MuJoCo's coefficient against a PhysX patch radius, mapped by a chosen ratio
+  (0.25 x, i.e. 0.3 to 1.3 mm) or one radius (5 mm); neither lets a tube in;
+- touch: Isaac's is the mean impulse over the 20 steps of a period, MuJoCo's the force of the
+  last step; same frames in contact, Isaac's pinch force 1.3 to 1.7 times higher;
+- images: 14 (scene) and 18 (wrist) grey levels of 255, from soft shadows and shading;
+- robot: Isaac's base is fixed, torques are not clipped as in MuJoCo.
+
+Checked: scene, cameras (pose, field of view, clip planes), lights, the first frame after reset,
+replay of 12 demonstrations with two torsion settings, the policy on 13 scenes with Isaac images.
+Not checked: the policy with MuJoCo's images on Isaac's physics (`--images mujoco`, which would
+separate vision from physics), more than 13 scenes, contact offsets and solver iterations of
+PhysX, a one-frame render lag while moving.
+
 ## Lab rack and BD Vacutainer tubes
 
 `src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both

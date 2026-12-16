@@ -61,15 +61,18 @@ from h2d_skill.sim.grasp_control import Observation, finger_of  # noqa: E402
 MujocoScene = T.Scene  # by its own name: the client puts IsaacScene in rack_task.Scene's place
 DT = M.TIMESTEP  # physics step, as MuJoCo's
 TORSION_RATIO = float(os.environ.get("H2D_TORSION_RATIO", 0.25))  # PhysX patch radius / MuJoCo torsional friction
+TORSION_PATCH = os.environ.get("H2D_TORSION_PATCH")  # m: one patch radius for every episode instead (grasp_isaac.py's is 0.005)
 SUBFRAMES = int(os.environ.get("H2D_SUBFRAMES", 4))  # RTX frames per image: the real-time renderer accumulates over frames
 # Look of the scene. "mujoco": flat colours, MuJoCo's lights, floor and sky, no tone mapping (as
 # close to the images the policy was trained on as RTX gets). "rtx": glass tubes, dome and sun
 # of lab_usd.py, Isaac's default tone mapping (what Isaac shows if nothing is matched).
 LOOK = os.environ.get("H2D_LOOK", "mujoco")
-# Light levels of the "mujoco" look, set by comparing the two renderers on the same state
-# (compare_sim2sim.py): MuJoCo adds its lights in display space, RTX in linear light.
-AMBIENT = float(os.environ.get("H2D_AMBIENT", 1.0))
-LIGHT = float(os.environ.get("H2D_LIGHT", 1.0))
+# Light levels of the "mujoco" look: MuJoCo adds its lights in display space and clips, RTX works in
+# linear light, so the levels are fitted, not derived: two renders of one state at (1, 0.4) and (0.4, 1)
+# give each pixel's share of dome and of directional light, and 1.15 / 0.85 is the pair nearest to
+# MuJoCo's render of that state (mean absolute difference 14 grey levels of 255 on both cameras).
+AMBIENT = float(os.environ.get("H2D_AMBIENT", 1.15))
+LIGHT = float(os.environ.get("H2D_LIGHT", 0.85))
 
 
 def srgb_to_linear(rgb) -> tuple[float, ...]:
@@ -196,8 +199,9 @@ class IsaacScene(MujocoScene):
         cap = stage.GetPrimAtPath(f"{self.target_path}/{self.body}_cap")
         lab.bind(cap, lab.material("cap_target", m.geom_rgba[m.geom(f"{self.body}_cap").id], "cap", friction=spec["friction"]))
         patch = PhysxSchema.PhysxCollisionAPI.Apply(cap)
-        patch.CreateMinTorsionalPatchRadiusAttr(TORSION_RATIO * spec["torsion"])
-        patch.CreateTorsionalPatchRadiusAttr(TORSION_RATIO * spec["torsion"])
+        self.torsion_patch = float(TORSION_PATCH) if TORSION_PATCH else TORSION_RATIO * spec["torsion"]
+        patch.CreateMinTorsionalPatchRadiusAttr(self.torsion_patch)
+        patch.CreateTorsionalPatchRadiusAttr(self.torsion_patch)
         for prim in stage.Traverse():
             if prim.HasAPI(UsdPhysics.MaterialAPI) and prim.GetName() == "finger":
                 UsdPhysics.MaterialAPI(prim).GetStaticFrictionAttr().Set(float(spec["friction"]))
@@ -486,7 +490,7 @@ class IsaacScene(MujocoScene):
         self.top_z = max(self.top_z, float(self.d.qpos[self.obj_q + 2]))
 
     def result(self) -> dict:
-        return {"simulator": "isaac", "images": self.IMAGES, "look": LOOK, "torsion_patch_mm": round(1000 * TORSION_RATIO * self.spec["torsion"], 2),
+        return {"simulator": "isaac", "images": self.IMAGES, "look": LOOK, "torsion_patch_mm": round(1000 * self.torsion_patch, 2),
                 **super().result()}
 
     def save_frames(self, path: Path, every: int = 5) -> None:
