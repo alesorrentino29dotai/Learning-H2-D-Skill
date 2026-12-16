@@ -12,7 +12,8 @@ joint targets at the end of the frame, absolute, + the gripper), and the touch b
 frame (`tactile`, rack_task.Scene.touch). Kept as training data only if the tube ends in its hole
 and nothing else was touched (`kept`). Writes `episode_<n>.npz` (images uint8, state,
 actions, prompt) and `episodes.jsonl` (spec and result of every episode, kept or not).
-`--push`: perturbed demonstrations (PUSH_*, below).
+`--push`: perturbed demonstrations (PUSH_*, below). `demonstrate` is the recording loop itself,
+also used by dagger_demos.py, where the controller takes over from a policy.
 Synthetic data only.
 """
 
@@ -48,22 +49,51 @@ PUSH_WAYPOINTS = 2  # pushes during the approach, up to its 3rd waypoint (above 
 # lets it tilt, drops it. The pushed demonstrations that lose or tilt the tube are not kept.
 PUSH_LATE_PHASES = ("lift", "hold", "carry", "align_hole")
 PUSH_LATE_SPEED = (0.05, 0.10)
+# --push-grasp (v7): pushes also on the way down to the cap (the approach's last waypoints and
+# the alignment before the hand closes), 2 to 12 mm at the hand: LoRA v6 at 19999 brings the
+# hand within 30 mm of the cap in 111 of the 116 episodes where it lifts nothing, and touches
+# a neighbour in 107. Not while the fingers close.
+PUSH_GRASP_SPEED = (0.02, 0.05)
 
 
-def record(spec: dict, out: Path | None, index: int, push: bool = False, late: bool = False) -> dict:
-    scene = T.Scene(spec)
+class Pusher:
+    """The offset of the arm's executed target from the controller's, frame by frame."""
+
+    def __init__(self, rng: np.random.Generator, joints: int, late: bool = False, grasp: bool = False):
+        self.rng, self.late, self.grasp = rng, late, grasp
+        self.offset, self.velocity, self.left, self.pushed = np.zeros(joints), np.zeros(joints), 0, 0
+
+    def frame(self, controller: GraspController) -> None:
+        if self.left > 0:
+            self.offset += self.velocity / T.POLICY_HZ
+            self.left -= 1
+            return
+        self.offset *= PUSH_DECAY
+        waypoint = getattr(controller, "waypoint", 99)
+        early = controller.phase == "approach" and waypoint <= PUSH_WAYPOINTS
+        held = self.late and controller.phase in PUSH_LATE_PHASES
+        near = self.grasp and ((controller.phase == "approach" and waypoint > PUSH_WAYPOINTS) or controller.phase == "align")
+        if (early or held or near) and self.rng.random() < PUSH_PROB:
+            direction = self.rng.normal(size=len(self.offset))
+            speed = PUSH_SPEED if early else PUSH_LATE_SPEED if held else PUSH_GRASP_SPEED
+            self.velocity = direction / np.linalg.norm(direction) * self.rng.uniform(*speed)
+            self.left, self.pushed = int(self.rng.integers(PUSH_FRAMES[0], PUSH_FRAMES[1] + 1)), self.pushed + 1
+
+
+def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.0, pusher: Pusher | None = None,
+                until: float = T.MAX_TIME, on_frame=None) -> tuple[dict, int]:
+    """Runs the controller on the scene until it finishes (or `until`, scene time) and returns
+    what a policy would have seen and should have done, per policy frame, and the number of
+    whole frames. `closure`: the gripper position before the first frame. `on_frame`: called
+    at every policy frame (to film it)."""
     cfg = scene.config
-    controller = GraspController(str(G.URDF), cfg, G.grasp_offset("rack"), place=scene.place,
-                                 approach=G.RACK["approach"], lift=G.RACK["lift"], in_hole=True)
-    rng = np.random.default_rng(spec["seed"] + 101)
     q = scene.robot.observe().q
     target = np.array([q[n] for n in cfg["arm"]])  # executed arm target at the end of the last frame
-    offset, velocity, left = np.zeros(len(cfg["arm"])), np.zeros(len(cfg["arm"])), 0
-    closure, pushed = 0.0, 0
+    offset = np.zeros(len(cfg["arm"])) if pusher is None else pusher.offset
     frames = {"exterior_image_1_left": [], "wrist_image_left": [], "joint_position": [], "gripper_position": [], "actions": [],
               "position_actions": [], "tactile": []}
     tick = 0
-    while not controller.finished and scene.d.time < T.MAX_TIME:
+    while not controller.finished and scene.d.time < until:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
             ext, wrist = scene.views(obs.q)
@@ -71,17 +101,10 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False, late: b
             for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position", "tactile"),
                             (ext, wrist, joints, grip, scene.touch())):
                 frames[k].append(v)
-            if left > 0:
-                offset += velocity / T.POLICY_HZ
-                left -= 1
-            else:
-                offset *= PUSH_DECAY
-                early = controller.phase == "approach" and getattr(controller, "waypoint", 99) <= PUSH_WAYPOINTS
-                held = late and controller.phase in PUSH_LATE_PHASES
-                if push and (early or held) and rng.random() < PUSH_PROB:
-                    direction = rng.normal(size=len(offset))
-                    velocity = direction / np.linalg.norm(direction) * rng.uniform(*(PUSH_SPEED if early else PUSH_LATE_SPEED))
-                    left, pushed = int(rng.integers(PUSH_FRAMES[0], PUSH_FRAMES[1] + 1)), pushed + 1
+            if on_frame is not None:
+                on_frame(scene)
+            if pusher is not None:
+                pusher.frame(controller)
         cmd = controller.step(obs)
         for n, o in zip(cfg["arm"], offset):
             cmd[n].q += float(o)
@@ -93,9 +116,18 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False, late: b
             frames["actions"].append(np.concatenate([(q_cmd - target) * T.POLICY_HZ, [closure]]).astype(np.float32))
             frames["position_actions"].append(np.concatenate([q_cmd, [closure]]).astype(np.float32))
             target = q_cmd + offset
-    n = len(frames["actions"])
+    return frames, len(frames["actions"])
+
+
+def record(spec: dict, out: Path | None, index: int, push: bool = False, late: bool = False, grasp: bool = False) -> dict:
+    scene = T.Scene(spec)
+    cfg = scene.config
+    controller = GraspController(str(G.URDF), cfg, G.grasp_offset("rack"), place=scene.place,
+                                 approach=G.RACK["approach"], lift=G.RACK["lift"], in_hole=True)
+    pusher = Pusher(np.random.default_rng(spec["seed"] + 101), len(cfg["arm"]), late, grasp) if push else None
+    frames, n = demonstrate(scene, controller, pusher=pusher)
     result = {"index": index, "spec": spec, "prompt": T.prompt(spec), "phase": controller.phase, "frames": n,
-              "pushes": pushed, **scene.result()}
+              "pushes": pusher.pushed if pusher else 0, "attempts": controller.attempt, **scene.result()}
     result["kept"] = bool(controller.phase == "done" and result["in_hole"] and not result["touched_others"])
     if out is not None and result["kept"]:
         np.savez_compressed(out / f"episode_{index:04d}.npz", prompt=T.prompt(spec),
@@ -105,9 +137,9 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False, late: b
 
 
 def _job(args):
-    spec, out, index, push, late = args
+    spec, out, index, push, late, grasp = args
     try:
-        return record(spec, out, index, push, late)
+        return record(spec, out, index, push, late, grasp)
     except Exception as e:  # noqa: BLE001 - one bad episode must not stop the others
         return {"index": index, "spec": spec, "kept": False, "error": repr(e)[:300]}
 
@@ -120,11 +152,13 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0, help="of the episode specs (evaluation uses others)")
     parser.add_argument("--push", action="store_true", help="push the arm off the controller's path (DART)")
     parser.add_argument("--push-late", action="store_true", help="with --push: also with the tube in hand (v6)")
+    parser.add_argument("--push-grasp", action="store_true", help="with --push: also on the way down to the cap (v7)")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push, args.push_late) for i in range(args.episodes)]
+    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push, args.push_late, args.push_grasp)
+            for i in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()
     jobs = [j for j in jobs if j[2] not in done]
