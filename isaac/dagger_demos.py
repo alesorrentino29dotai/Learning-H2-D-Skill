@@ -11,12 +11,19 @@ off the table in 26 of the 92 where it lifts it: states no demonstration starts 
 
 Per episode: a scene from `--seed` (not the demonstrations' 0 nor the evaluations' 1000..1003,
 2000..2003, 3000..3003), the policy as in pi05_mujoco.py until a time drawn in TAKEOVER, then
-`Takeover`: with the tube in the pinch the controller carries on (up to the carrying height
-first, or straight to the alignment if the tube is at its hole), otherwise it opens the hand,
-goes straight up and starts the approach again. Kept if the
-controller ends with the tube in its hole and nothing else is touched after the takeover
-(what the policy touched before is logged, `before`). Same files as record_pinch_demos.py:
-`episode_<n>.npz` and `episodes.jsonl`. Synthetic data only.
+`Takeover`, by what it finds:
+
+- the tube held well (upright, the pinch near its cap): up to the carrying height and on, or
+  straight to the alignment if the tube is already at its hole;
+- the tube held badly, still in a hole: the hand lets it go, then as below;
+- the tube standing in a hole, not held: the hand goes straight up, opens, and approaches again
+  (if it is open over the cap already, it goes on down);
+- anything else (the tube fallen, off the rack, held badly in the air): no demonstration.
+
+Kept if the controller ends with the tube in its hole and touches nothing new: what the hand
+already rested against at the takeover is not counted while it withdraws (`withdrew_from`), and
+an episode stops at the first other contact. What the policy did before is logged (`before`).
+Same files as record_pinch_demos.py: `episode_<n>.npz` and `episodes.jsonl`. Synthetic data only.
 """
 
 from __future__ import annotations
@@ -24,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sys
 from pathlib import Path
 
@@ -41,6 +49,15 @@ from h2d_skill.sim import grasp_control as GC
 TAKEOVER = (4.0, 30.0)  # s of the policy before the controller takes over
 EXPERT_TIME = 45.0  # s the controller has from there
 NEAR_HOLE = 0.005  # m, tube bottom to the marked hole's centre: it is at its hole
+# Limits from 50 takeovers of LoRA v6 at 19999: held with the tube tilted over 9 degrees the
+# lift failed 5 times of 5, under 6.1 degrees 1 of 8 (pinch 20 mm off the cap sideways)
+GRIP_TILT = 8.0  # deg, tube to vertical: held well
+GRIP_OFF = 0.012  # m, pinch point to the tube's grasp point, horizontally: held well
+SEATED = (0.005, 10.0)  # m off its starting height, deg: the tube stands in a hole
+OPEN, ABOVE = 0.1, 0.005  # gripper position, m: the open hand is over the cap, within the alignment's reach
+IN_HOLE = 0.015  # m, tube bottom below the rack's top plate: let go, it falls back into its hole
+GRACE = 0.2  # s after the takeover: what is touched then, the hand already rested against
+WALL_TIME = 600  # s of computing for one episode (tubes knocked about make the physics slow)
 
 
 class Takeover(GC.GraspController):
@@ -59,27 +76,52 @@ class Takeover(GC.GraspController):
         # above the caps before moving sideways: the height of the approach's second waypoint
         self.rise_to = float(start[2] + self.grasp_offset[2] + self.approach[2] + 0.05)
         bottom = np.asarray(obs.object_pose[:3], dtype=float)
-        if not all(obs.touch.get(f, 0.0) > GC.TOUCH_N for f in self.grip):
+        grip = self.ref - self._held_point(obs)  # the pinch point from the tube's grasp point
+        tilt = float(np.degrees(np.arcsin(min(1.0, np.linalg.norm(self._tilt(obs))))))
+        lifted = float(bottom[2] - start[2])
+        held = all(obs.touch.get(f, 0.0) > GC.TOUCH_N for f in self.grip)
+        self.found = {"held": bool(held), "grip_mm": [round(float(v) * 1e3, 1) for v in grip],
+                      "tilt_deg": round(tilt, 1), "lifted_mm": round(lifted * 1e3, 1)}
+        if not held and (abs(lifted) > SEATED[0] or tilt > SEATED[1]):
+            self.phase = "lost"
+        elif not held and closure < OPEN and np.linalg.norm(grip[:2]) < ABOVE and grip[2] > -ABOVE:
+            # open over the cap, as in the approach's last waypoints: on down from there
+            self.phase, self.waypoint = "approach", 3 if grip[2] > 0.01 else 4
+        elif not held:
             self.phase = "rise"
+        elif tilt > GRIP_TILT or np.linalg.norm(grip[:2]) > GRIP_OFF:
+            self.phase = "let_go" if bottom[2] < self.place["top_z"] - IN_HOLE else "lost"
         elif (np.linalg.norm(bottom[:2] - np.array(self.place["hole"])) < NEAR_HOLE
               and bottom[2] < self.place["top_z"] + 2 * GC.CLEAR):
-            # held at its hole, about to go in or partly in: align and go on down
+            # at its hole, about to go in or partly in: align and go on down
             self.phase, self.t_phase, self.aligned = "align_hole", self.t, 0
         else:
-            # held anywhere else: up to the carrying height first (from its own hole, the lift as
-            # if it had been grasped where it stood; lower, the tube would be carried into the caps)
+            # anywhere else: up to the carrying height first (from its own hole, the lift as if
+            # it had been grasped where it stood; lower, the tube would be carried into the caps)
             self.phase = "lift"
-            self.grasped_at = self.ref - [0.0, 0.0, bottom[2] - start[2]]
+            self.grasped_at = self.ref - [0.0, 0.0, lifted]
             self.object_at = np.asarray(start, dtype=float).copy()
         return self.phase
 
-    def _rise(self, obs: GC.Observation, site: np.ndarray) -> None:
-        """Opens the hand and goes straight up, then the approach from above the tube."""
+    @property
+    def withdrawing(self) -> bool:
+        return self.phase in ("let_go", "rise")
+
+    def _open(self) -> bool:
         rate = GC.CONTROL_DT / GC.CLOSE_TIME
         for f in GC.FINGERS:
             self.closure[f] = max(0.0, self.closure[f] - rate)
-        up = self._move(np.array([self.ref[0], self.ref[1], max(self.ref[2], self.rise_to)]), GC.SPEED_NEAR)
-        if up and all(c == 0.0 for c in self.closure.values()):
+        return all(c == 0.0 for c in self.closure.values())
+
+    def _let_go(self, obs: GC.Observation, site: np.ndarray) -> None:
+        if self._open():
+            self.phase = "rise"
+
+    def _rise(self, obs: GC.Observation, site: np.ndarray) -> None:
+        """Straight up as the hand is (closed, it passes between the caps), opens there, then
+        the approach from above the tube."""
+        up = np.array([self.ref[0], self.ref[1], max(self.ref[2], self.rise_to)])
+        if self._move(up, GC.SPEED_NEAR) and self._open():
             self.phase, self.waypoint = "approach", 1
 
 
@@ -125,12 +167,32 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool = False) -> d
         scene.close()
         return result | {"kept": False, "phase": "policy done", "frames": 0}
     obs = scene.robot.observe()
-    scene.robot.collisions.clear()
+    hits = scene.robot.collisions
+    hits.clear()
     scene.robot.collision_t.clear()
     controller = Takeover(str(G.URDF), cfg, G.grasp_offset("rack"), place=scene.place,
                           approach=G.RACK["approach"], lift=G.RACK["lift"], in_hole=True)
     result["from"] = controller.take(obs, motors.closure, start)
-    frames, n = demonstrate(scene, controller, closure=motors.closure, until=scene.d.time + EXPERT_TIME, on_frame=film)
+    result["found"] = controller.found
+    if controller.phase == "lost":  # nothing this controller can demonstrate from here
+        scene.close()
+        return result | {"kept": False, "phase": "lost", "frames": 0}
+    t0, rested = float(scene.d.time), set()
+
+    def watch(s: T.Scene) -> bool:
+        """True at the first contact that the hand was not already resting in at the takeover."""
+        film(s)
+        if controller.withdrawing:
+            if s.d.time - t0 <= GRACE:
+                rested.update(hits)
+            return bool(set(hits) - rested)
+        if rested and "withdrew_from" not in result:  # out: those contacts are behind
+            result["withdrew_from"] = {k: round(hits.pop(k), 2) for k in sorted(rested)}
+            for k in rested:
+                scene.robot.collision_t.pop(k, None)
+        return bool(hits)
+
+    frames, n = demonstrate(scene, controller, closure=motors.closure, until=scene.d.time + EXPERT_TIME, on_frame=watch)
     result |= {"phase": controller.phase, "frames": n, "attempts": controller.attempt, **scene.result()}
     result["kept"] = bool(controller.phase == "done" and result["in_hole"] and not result["touched_others"])
     if result["kept"]:
@@ -153,6 +215,10 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     from h2d_skill.sim.pi_client import PolicyClient
 
+    def too_long(*_):
+        raise TimeoutError(f"over {WALL_TIME} s of computing")
+
+    signal.signal(signal.SIGALRM, too_long)
     policy = PolicyClient(args.server)
     rng = np.random.default_rng(args.seed)
     specs = [T.sample_spec(rng, colors=True) for _ in range(args.episodes)]
@@ -163,10 +229,12 @@ def main() -> None:
         for i, spec in enumerate(specs):
             if i in done:
                 continue
+            signal.alarm(WALL_TIME)
             try:
                 r = episode(policy, spec, i, args.out, i < args.videos)
             except Exception as e:  # noqa: BLE001 - one bad episode must not stop the others
                 r = {"index": i, "spec": spec, "kept": False, "error": repr(e)[:300]}
+            signal.alarm(0)
             kept += r["kept"]
             log.write(json.dumps(r) + "\n")
             log.flush()

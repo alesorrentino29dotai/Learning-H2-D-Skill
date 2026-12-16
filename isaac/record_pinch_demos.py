@@ -85,7 +85,7 @@ def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.
     """Runs the controller on the scene until it finishes (or `until`, scene time) and returns
     what a policy would have seen and should have done, per policy frame, and the number of
     whole frames. `closure`: the gripper position before the first frame. `on_frame`: called
-    at every policy frame (to film it)."""
+    at every policy frame (to film it); if it returns true the demonstration stops there."""
     cfg = scene.config
     q = scene.robot.observe().q
     target = np.array([q[n] for n in cfg["arm"]])  # executed arm target at the end of the last frame
@@ -101,8 +101,8 @@ def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.
             for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position", "tactile"),
                             (ext, wrist, joints, grip, scene.touch())):
                 frames[k].append(v)
-            if on_frame is not None:
-                on_frame(scene)
+            if on_frame is not None and on_frame(scene):
+                break
             if pusher is not None:
                 pusher.frame(controller)
         cmd = controller.step(obs)
