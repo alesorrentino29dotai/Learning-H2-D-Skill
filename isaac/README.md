@@ -509,6 +509,40 @@ and learning rate.
   with its bottom 20 mm above the rack base (`s1`, episode 2), and one seated upright in the
   hole next to its own (`s1`, episode 9).
 
+### Step 19999 measured on 208 episodes
+
+One success in 52 says little, so step 19999 ran on 156 more scenes (4 clients of 39, spec
+seeds 3000 to 3003; `EPISODES=39 SEED=3000`). Seeds 2000 to 2003 stay unused, as the final test
+set. With the 52 above:
+
+| of 208 | episodes | share (95 % interval) |
+|---|---|---|
+| success (in the hole, no other tube touched) | 3 | 1.4 % (0.3 to 4.2) |
+| in the hole | 7 | 3.4 % (1.4 to 6.8) |
+| lifted | 92 | 44 % (37 to 51) |
+
+Where the 208 episodes end:
+
+- 116 never lift the tube. In 111 of them the hand comes within 30 mm of the cap, and in 107
+  it touches another tube: it arrives, and does not close on the right tube.
+- Of the 92 lifted, 26 end off the table, 7 in their hole, 8 seated in another hole (7 of them
+  the hole next to the marked one, 18 to 28 mm away), 3 back in the cell they came from.
+- The four tubes in their hole that do not count as successes are 0.8 to 2.4 mm from the axis;
+  a finger or the tube touched a neighbour on the way.
+
+Two changes at evaluation time, on the usual 52 scenes, both make it worse:
+
+| step 19999, 52 scenes | as trained | sparse rack (`SPARSE=1`) | a new chunk every 4 actions (`OPEN_LOOP=4`) |
+|---|---|---|---|
+| lifted | 20 | 8 | 8 |
+| in the hole | 3 | 1 | 0 |
+| nearest the hand comes to the cap, median | 9.9 mm | 27.7 mm | 18.8 mm |
+| closer to the cap than as trained, of 52 scenes | | 10 | 11 |
+
+- The sparse rack does not tell how much the neighbours cost: the policy has only seen the
+  full rack and reaches worse in an emptier one (v5 did the same: 4 lifted against 26).
+- Asking for actions twice as often does not reduce the thrown tubes; it lifts fewer.
+
 ### Where the checkpoints are
 
 The checkpoints of v4, v5 and v6 (13 steps, 123 GB) are on the lab NAS, in
