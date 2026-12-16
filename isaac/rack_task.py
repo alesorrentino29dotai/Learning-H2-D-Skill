@@ -19,6 +19,9 @@ The policy's view, in DROID's terms (openpi's `pi05_droid`):
 
 from __future__ import annotations
 
+from collections import deque
+
+import domain_rand
 import grasp_mujoco as G
 import mujoco
 import numpy as np
@@ -69,7 +72,8 @@ def valid_pair(pick, hole) -> bool:
     return abs(pick[1] - hole[1]) >= 3 and tuple(pick) not in free
 
 
-def sample_spec(rng: np.random.Generator, colors: bool = False) -> dict:
+def sample_spec(rng: np.random.Generator, colors: bool = False, rand: bool = False) -> dict:
+    """`rand`: also the domain randomization of v7r (domain_rand.py), from a generator of its own."""
     while True:
         pick = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
         hole = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
@@ -83,7 +87,12 @@ def sample_spec(rng: np.random.Generator, colors: bool = False) -> dict:
         "friction": round(float(rng.uniform(*FRICTION)), 3),
         "hand_kp": round(float(rng.uniform(*HAND_KP)), 2),
         "camera": {k: round(float(rng.uniform(-v, v)), 4) for k, v in CAMERA_JITTER.items()},
-    } | (_colors(rng) if colors else {})
+    } | (_colors(rng) if colors else {}) | (_rand(rng) if rand else {})
+
+
+def _rand(rng: np.random.Generator) -> dict:
+    """Drawn last and from its own generator: the other fields are those of the same seed without it."""
+    return {"rand": domain_rand.sample(np.random.default_rng(int(rng.integers(0, 1_000_000))))}
 
 
 def _colors(rng: np.random.Generator) -> dict:
@@ -124,11 +133,13 @@ class Scene:
         for g in range(m.ngeom):  # fingertip / cap contact: MuJoCo takes the larger of the pair, both are set
             if ("_hand_" in m.body(m.geom_bodyid[g]).name and m.geom_conaffinity[g]) or m.geom(g).name == "tube_target_cap":
                 m.geom_friction[g] = (spec["friction"], spec["torsion"], 1e-4)
+        self.config = M.lowcmd_config("right", "pinch")
+        if "rand" in spec:
+            domain_rand.apply(m, spec["rand"], body, self.config["arm"])
         self.m, self.d, self.body, self.place = m, mujoco.MjData(m), body, place
         can = m.joint("can_free").qposadr[0]
         self.d.qpos[can:can + 3] = (3.0, 3.0, 0.5)  # the tabletop scene's can: out of the way
         mujoco.mj_forward(m, self.d)
-        self.config = M.lowcmd_config("right", "pinch")
         self.config["hand_gains"] = [spec["hand_kp"], 0.3]
         self.robot = MujocoRobot(m, self.d, self.config, body, tuple(others))
         self.kin = UrdfModel(str(G.URDF))
@@ -136,6 +147,8 @@ class Scene:
         self.obj_q = m.joint(f"{body}_free").qposadr[0]
         self.start_z = float(self.d.qpos[self.obj_q + 2])
         self.top_z = self.start_z
+        # domain_rand's latency: a command reaches the motors that many control periods late
+        self.pending = deque(maxlen=spec["rand"]["latency"] + 1) if "rand" in spec else None
 
         cam, jitter = G.RACK["camera"] | (TOP_CAMERA if "cap" in spec else {}), spec["camera"]
         m.vis.global_.fovy = cam["fovy"]
@@ -180,6 +193,9 @@ class Scene:
         return np.array([q[n] for n in self.config["arm"]], np.float32), np.array([closure], np.float32)
 
     def step(self, cmd: dict) -> None:
+        if self.pending is not None:
+            self.pending.append(cmd)
+            cmd = self.pending[0]
         self.robot.apply(cmd)
         self.robot.step(self.substeps)
         self.top_z = max(self.top_z, float(self.d.qpos[self.obj_q + 2]))

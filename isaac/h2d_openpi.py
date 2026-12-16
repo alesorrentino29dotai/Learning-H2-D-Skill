@@ -55,9 +55,20 @@ VARIANTS = {
     # + started where the v6 policy left the scene (dagger_demos.py): convert takes all the directories
     "tactile_v7": {"config": "pi05_h2d_rack_tac7_lora", "repo_id": "h2d/rack_pinch_tac7", "horizon": 16, "delta": True,
                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
+    # v7r: as v7, on demonstrations recorded with domain randomization (record_pinch_demos.py and
+    # dagger_demos.py --rand: contacts, masses, damping, latency, lights; domain_rand.py), and noise on
+    # the state and the touch of the training samples (TouchInputs.noise)
+    "tactile_v7r": {"config": "pi05_h2d_rack_tac7r_lora", "repo_id": "h2d/rack_pinch_tac7r", "horizon": 16, "delta": True,
+                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                    "noise": True},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
+# v7r's noise on the training samples (estimates, not measured on the H2-D): joint and gripper
+# state, the touch forces (of the 0 .. 1 scale) and the chance that a contact flag reads wrong
+STATE_NOISE = 0.01  # rad, standard deviation
+TOUCH_NOISE = 0.02
+FLAG_FLIP = 0.02
 
 
 def moving(actions):
@@ -80,13 +91,24 @@ class TouchInputs:
     worker processes receive the transforms pickled."""
 
     model_type: object = None
+    noise: bool = False
 
     def __call__(self, data: dict) -> dict:
         import numpy as np
         from openpi.policies import droid_policy
 
         out = droid_policy.DroidInputs(model_type=self.model_type)(data)
-        out["state"] = np.concatenate([out["state"], np.asarray(data["observation/tactile"], np.float32)])
+        touch = np.asarray(data["observation/tactile"], np.float32)
+        # `noise`: training samples only, which carry actions (a served observation does not). Before
+        # DeltaActions, so that the delta is taken to the noisy state, as a robot applies it.
+        if self.noise and "actions" in data:
+            rng = np.random.default_rng()
+            out["state"] = out["state"] + rng.normal(0.0, STATE_NOISE, out["state"].shape).astype(np.float32)
+            half = len(touch) // 2  # flags, then forces
+            flags = np.where(rng.random(half) < FLAG_FLIP, 1.0 - touch[:half], touch[:half])
+            forces = np.clip(touch[half:] + rng.normal(0.0, TOUCH_NOISE, half), 0.0, 1.0)
+            touch = np.concatenate([flags, forces]).astype(np.float32)
+        out["state"] = np.concatenate([out["state"], touch])
         return out
 
 
@@ -105,6 +127,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
         class H2DRackData(C.DataConfigFactory):
             delta: bool = False
             tactile: bool = False
+            noise: bool = False
 
             def create(self, assets_dirs, model_config):
                 repack = T.Group(inputs=[T.RepackTransform({
@@ -114,7 +137,8 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
                     "observation/gripper_position": "gripper_position",
                     "actions": "actions", "prompt": "prompt",
                     **({"observation/tactile": "tactile"} if self.tactile else {})})])
-                inputs = [(TouchInputs if self.tactile else droid_policy.DroidInputs)(model_type=model_config.model_type)]
+                inputs = [TouchInputs(model_type=model_config.model_type, noise=self.noise) if self.tactile
+                          else droid_policy.DroidInputs(model_type=model_config.model_type)]
                 outputs = [droid_policy.DroidOutputs()]
                 if self.delta:  # arm joints as delta to the state, gripper absolute (openpi's ALOHA / DROID position recipes)
                     mask = T.make_bool_mask(7, -1)
@@ -128,7 +152,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
         C._CONFIGS_DICT[v["config"]] = C.TrainConfig(  # noqa: SLF001 - openpi has no public registry
             name=v["config"], model=model,
             data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"],
-                             tactile="tactile" in v),
+                             tactile="tactile" in v, noise=v.get("noise", False)),
             weight_loader=weight_loaders.CheckpointWeightLoader(v["weights"]),
             freeze_filter=model.get_freeze_filter(), ema_decay=None,
             num_train_steps=steps, batch_size=batch, num_workers=8,

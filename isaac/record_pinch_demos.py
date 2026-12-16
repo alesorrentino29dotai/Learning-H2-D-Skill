@@ -154,10 +154,11 @@ def main() -> None:
     parser.add_argument("--push-late", action="store_true", help="with --push: also with the tube in hand (v6)")
     parser.add_argument("--push-grasp", action="store_true", help="with --push: also on the way down to the cap (v7)")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
+    parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng, args.colors), args.out, i, args.push, args.push_late, args.push_grasp)
+    jobs = [(T.sample_spec(rng, args.colors, args.rand), args.out, i, args.push, args.push_late, args.push_grasp)
             for i in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()

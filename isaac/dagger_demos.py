@@ -212,6 +212,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=5000, help="of the episode specs: one per client, none used elsewhere")
     parser.add_argument("--server", default="ws://localhost:8000")
     parser.add_argument("--videos", type=int, default=0, help="film the first n episodes (episode_<n>_overview.mp4)")
+    parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     from h2d_skill.sim.pi_client import PolicyClient
@@ -229,7 +230,7 @@ def main() -> None:
                 raise
             time.sleep(5)
     rng = np.random.default_rng(args.seed)
-    specs = [T.sample_spec(rng, colors=True) for _ in range(args.episodes)]
+    specs = [T.sample_spec(rng, colors=True, rand=args.rand) for _ in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()
     kept = 0

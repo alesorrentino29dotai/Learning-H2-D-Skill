@@ -705,6 +705,26 @@ and with MuJoCo's. Not checked: more than 13 scenes, PhysX's solver iterations a
 and the joints' damping and friction after the URDF import (all left at their defaults), a
 one-frame render lag while moving.
 
+#### v7r: v7 with domain randomization
+
+What the comparison found, put into the data: `domain_rand.py` draws per episode the stiffness
+of the hand / cap and of the tube / rack contacts (`solref` time constant down to 4 ms from
+MuJoCo's 20 ms, `solimp`), the tube's mass (x 0.8 to 1.2), the arm's damping, friction loss and
+armature (x 0.7 to 1.3), a command latency of 0 to 2 control periods, and the direction (turned up
+to 60 deg, tilted up to 15 deg), strength and shadows of the three lights and the headlight.
+`--rand` in `record_pinch_demos.py` and `dagger_demos.py` turns it on, the spec keeps the draw
+under `"rand"`. The variant `tactile_v7r` of `h2d_openpi.py` trains on it, with noise on the
+training samples' state (0.01 rad) and touch (0.02 on the forces, 2 % of the flags flipped), not
+on served observations. `collect_v7r.sh` records and converts it all (no training). The ranges of
+mass, damping, latency and noise are estimates, not measured on the H2-D.
+
+The scripted controller keeps fewer episodes: 33 of 40 without, 20 of 40 with (seed 7, the v7
+grasp recipe, locally). Reset to nominal one group at a time: tube / rack contacts 29, latency 25,
+mass and damping 24, the hand's contacts 17. The stiff rack fails it the way Isaac does, but the
+kept share is about even over its range (5 of 12 stiffest, 8 of 15 softest), so the data covers
+it; `collect_v7r.sh` records twice v7's scripted episodes for that. Not checked yet: that v7r's
+data makes a policy that does better, in MuJoCo or in Isaac.
+
 ## Lab rack and BD Vacutainer tubes
 
 `src/h2d_skill/sim/labware.py` describes the tubes and the rack once, with primitives, for both
