@@ -60,7 +60,7 @@ VARIANTS = {
     # the state and the touch of the training samples (TouchInputs.noise)
     "tactile_v7r": {"config": "pi05_h2d_rack_tac7r_lora", "repo_id": "h2d/rack_pinch_tac7r", "horizon": 16, "delta": True,
                     "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
-                    "noise": True},
+                    "noise": True, "max_speckle": 5.0},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
@@ -69,6 +69,22 @@ STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
 STATE_NOISE = 0.01  # rad, standard deviation
 TOUCH_NOISE = 0.02
 FLAG_FLIP = 0.02
+
+
+def speckle(image) -> float:
+    """Per mille of an image's pixels that are isolated dark dots: darker by over 25 grey levels than
+    every pixel 2 away around them. MuJoCo's shadow acne under some of domain_rand's light
+    directions covers floor and wall with such dots (about 1 v7r episode in 5, 16 Dec 2026), which no
+    camera and no other simulator shows; a variant's `max_speckle` leaves those episodes out of its
+    dataset. The rack's edges and the checker floor give 2 .. 3.6 per mille (v6's 521 kept episodes,
+    fixed lights): the threshold is 5."""
+    import numpy as np
+
+    grey = image.astype(np.float32).mean(axis=2)
+    pad = np.pad(grey, 2, mode="edge")
+    ring = np.stack([pad[2 + dy:2 + dy + grey.shape[0], 2 + dx:2 + dx + grey.shape[1]]
+                     for dy in (-2, 0, 2) for dx in (-2, 0, 2) if dy or dx])
+    return float(((ring.min(axis=0) - grey) > 25).mean()) * 1000
 
 
 def moving(actions):
@@ -186,16 +202,23 @@ def convert(demos: list[pathlib.Path], variant: dict, holdout: int = 0) -> None:
             here = here[:-holdout]
         kept += [(directory, r) for r in here]
         print(f"{directory}: {len(here)} episodes", flush=True)
+    speckled = []  # (directory, index, per mille) left out by the variant's max_speckle
     for directory, r in kept:
         with np.load(directory / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
             ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
                                       *(["tactile"] if "tactile" in variant else []))}
             ep["actions"], velocity = npz[variant["key"]], npz["actions"]
+        if "max_speckle" in variant and (dots := speckle(ep["exterior_image_1_left"][0])) > variant["max_speckle"]:
+            speckled.append([str(directory), r["index"], round(dots, 2)])
+            continue
         for i in np.flatnonzero(moving(velocity)):
             dataset.add_frame({k: v[i] for k, v in ep.items()} | {"task": task})
         dataset.save_episode()
-    print(f"RESULT {{\"episodes\": {len(kept)}, \"frames\": {dataset.num_frames}}}")
+    if "max_speckle" in variant:
+        (WORK / f"speckled_{variant['repo_id'].replace('/', '_')}.json").write_text(json.dumps(speckled))
+        print(f"speckled, left out: {len(speckled)} of {len(kept)}", flush=True)
+    print(f"RESULT {{\"episodes\": {len(kept) - len(speckled)}, \"frames\": {dataset.num_frames}}}")
 
 
 def main() -> None:
