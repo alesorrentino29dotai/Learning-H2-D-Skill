@@ -33,6 +33,7 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 os.environ.setdefault("MUJOCO_GL", "egl")
@@ -219,7 +220,14 @@ def main() -> None:
         raise TimeoutError(f"over {WALL_TIME} s of computing")
 
     signal.signal(signal.SIGALRM, too_long)
-    policy = PolicyClient(args.server)
+    for attempt in range(60):  # a server compiling its first inference answers no handshake
+        try:
+            policy = PolicyClient(args.server)
+            break
+        except (TimeoutError, OSError):
+            if attempt == 59:
+                raise
+            time.sleep(5)
     rng = np.random.default_rng(args.seed)
     specs = [T.sample_spec(rng, colors=True) for _ in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
