@@ -347,7 +347,7 @@ median of the closest the pinch point came to the target cap (measured from v4 o
 | v3 | pushed demonstrations (DART): off the path for a few frames, then the controller's correction | 267 demos | 0 lifted at 2000 | still stops above the rack; openpi advises position, not velocity, actions |
 | v4 | joint position actions (delta to the state) from pi05_base, horizon 16, as openpi's DROID position fine-tune | 267 demos, 73 467 frames | 0 lifted at 4000, nearest cap 38 mm | the hand now goes down to the rack, but one or two tubes off: "row 3, column 7" is not something it can see |
 | v5 | touch in the state; the target named by its cap colour, the hole by an orange frame | 512 demos, 140 609 frames | 19999: 26 lifted, nearest cap 6 mm; 16000: 21 lifted, released 39 mm from the hole; 12000: 1 in the hole (light contacts) | finds the right cap, and from 16000 grasps and carries it; lets it go 39 to 66 mm (median) from the hole, often tilted; 0 successes |
-| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | step 4000 at three learning rates: 0 lifted (5e-4), 6 (1e-4), 4 (2.5e-5); 1e-4 on to 20000: 14 lifted at 12000, none in its hole | 5e-4 breaks the policy (the arm goes up to the head); 1e-4 and the default are not told apart by 52 episodes, the default has the lower held-out error |
+| v6 | v5, with demonstrations also pushed while the tube is in the hand | 521 demos kept (30 to hold out) | step 4000 at three learning rates: 0 lifted (5e-4), 6 (1e-4), 4 (2.5e-5); 1e-4 on to 20000: at 19999 20 lifted, 3 in the hole, 1 success of 52 | 5e-4 breaks the policy (the arm goes up to the head); 1e-4 and the default are not told apart by 52 episodes, the default has the lower held-out error |
 
 **v5: touch and a coloured target** (`--actions tactile`, 20 000 steps). Joint position
 actions from pi05_base (horizon 16, delta actions), as openpi's DROID position fine-tune. The
@@ -474,33 +474,40 @@ The 1e-4 arm was kept for the full run. That was a decision by hand, against the
 rule, on the rollouts at 4000, where 1e-4 lifted more and came closer to the cap. The default
 arm stopped at its checkpoint 4000, so the two rates are not compared beyond that step.
 
-Training paused once, at checkpoint 12000, for an evaluation (12 minutes), and resumed from it.
-Same 52 scenes as every evaluation above; the v5 columns are the v5 run at the default rate, so
-they differ from v6 in both data and learning rate.
+Training paused once, at checkpoint 12000, for an evaluation (12 minutes), resumed from it and
+ended at 06:09 on 16 Dec (loss 0.0016 at step 19950). Same 52 scenes as every evaluation
+above; the v5 columns are the v5 run at the default rate, so they differ from v6 in both data
+and learning rate.
 
-| | v6 1e-4, 4000 | v6 1e-4, 12000 | v5, 12000 | v5, 16000 | v5, 19999 |
-|---|---|---|---|---|---|
-| held-out arm error, 8 actions run | 18.95 mrad | 9.21 mrad | | | |
-| lifted (over 10 cm) | 6 (5) | 14 (12) | 5 (2) | 21 (17) | 26 (14) |
-| nearest the hand comes to the cap, median | 37.9 mm | 20.5 mm | 14.2 mm | 7.1 mm | 5.9 mm |
-| within 10 mm of the cap | 8 | 17 | 13 | 29 | 34 |
-| no contact with another tube | 23 | 24 | 10 | 11 | 12 |
-| lifted tubes that end within 20 mm of the hole | 1 of 6 | 3 of 14 | 2 of 5 | 6 of 21 | 6 of 26 |
-| in the hole | 0 | 0 | 1 | 0 | 0 |
-| success | 0 | 0 | 0 | 0 | 0 |
+| v6 at 1e-4, step | 4000 | 8000 | 12000 | 16000 | 19999 | v5, 16000 | v5, 19999 |
+|---|---|---|---|---|---|---|---|
+| held-out arm error, 8 actions run (mrad) | 18.95 | 11.46 | 9.21 | 8.94 | 7.65 | | |
+| lifted (over 10 cm) | 6 (5) | 0 (0) | 14 (12) | 34 (29) | 20 (14) | 21 (17) | 26 (14) |
+| nearest the hand comes to the cap, median (mm) | 37.9 | 35.4 | 20.5 | 5.9 | 9.9 | 7.1 | 5.9 |
+| within 10 mm of the cap | 8 | 2 | 17 | 35 | 27 | 29 | 34 |
+| no contact with another tube | 23 | 18 | 24 | 12 | 5 | 11 | 12 |
+| lifted tubes that end within 20 mm of the hole | 1 | 0 | 3 | 7 | 5 | 6 | 6 |
+| lifted tubes that end off the table | 2 | 0 | 2 | 5 | 9 | 1 | 4 |
+| in the hole | 0 | 0 | 0 | 0 | 3 | 0 | 0 |
+| success (in the hole, no other tube touched) | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
 
-- From 4000 to 12000 the policy improves on every count: closer to the cap in 35 of 52 scenes
-  (sign test p = 0.02), no episode left that stays over 80 mm from the cap (14 at 4000), and the
-  held-out error halves, in each third of the episode (9.6 / 13.0 / 5.1 mrad).
-- Against v5 at the same step v6 lifts more (14 against 5) and touches other tubes in half as
-  many episodes, but it does not reach the cap better (closer in 22 of 51 scenes, p = 0.40).
-- The pushes with the tube in hand were added to make the carried tube arrive at the hole. At
-  12000 that does not show: 3 of 14 lifted tubes end within 20 mm of the hole, the same share
-  as v5 at 16000 and 19999, and two are thrown off the table. Small counts, one checkpoint.
-- Two episodes come close. In one (`s1`, episode 2) the tube ends 2.7 mm from the axis of its
-  hole, tilted 6.5 degrees, with its bottom 20 mm above the rack base and no contact with other
-  tubes: in the mouth of the right hole, not seated. In another (`s1`, episode 9) the tube is
-  seated upright in the hole next to its own (17 mm away), after touching four other objects.
+- Step 19999 gives the first success of a trained policy on this task (`s2`, episode 12: 0.7 mm
+  from the hole axis, tilt 0.6 degrees, no contact), and three tubes seated in their hole. The
+  other two (`s1`, episodes 5 and 10; 0.8 and 2.4 mm) fail only on a contact with another tube.
+- It is one success in 52: the rate is somewhere between about 0 and 10 %. Three in the hole
+  against none for v5 at 19999 is not a significant difference by itself (Fisher p = 0.24), and
+  v5 had one tube in its hole at 12000.
+- The held-out error falls at every checkpoint, and the rollouts follow it only loosely: 16000
+  lifts the most (34) and reaches the cap best, 19999 lifts fewer (20) but is the only one that
+  seats a tube. As in v5, step 8000 lifts nothing between two checkpoints that do.
+- Two things now cost most. Contacts: at 19999 only 5 episodes end without touching another
+  tube (24 at 12000). And 9 of the 20 lifted tubes end off the table, against 5 of 34 at 16000.
+- Against v5 at the same step v6 does not reach the cap better (16000: closer in 26 of 52
+  scenes; 19999: in 21 of 52, p = 0.21). What differs is after the grasp: tubes that end within 5 mm of
+  the hole are 3 of 20 lifted at 19999, against 1 of 26 for v5. Small counts.
+- At 12000 two episodes came close without counting: a tube 2.7 mm from the axis of its hole
+  with its bottom 20 mm above the rack base (`s1`, episode 2), and one seated upright in the
+  hole next to its own (`s1`, episode 9).
 
 ## Lab rack and BD Vacutainer tubes
 
