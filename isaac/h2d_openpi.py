@@ -51,6 +51,10 @@ VARIANTS = {
     # (record_pinch_demos.py --push --push-late --colors); its own dataset, norm stats and checkpoints
     "tactile_v6": {"config": "pi05_h2d_rack_tac6_lora", "repo_id": "h2d/rack_pinch_tac6", "horizon": 16, "delta": True,
                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
+    # v7: v6's demonstrations, + pushed on the way down to the cap (record_pinch_demos.py --push-grasp),
+    # + started where the v6 policy left the scene (dagger_demos.py): convert takes all the directories
+    "tactile_v7": {"config": "pi05_h2d_rack_tac7_lora", "repo_id": "h2d/rack_pinch_tac7", "horizon": 16, "delta": True,
+                   "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
@@ -132,8 +136,9 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
             save_interval=2000, keep_period=keep, log_interval=50, wandb_enabled=False, **schedule)
 
 
-def convert(demos: pathlib.Path, variant: dict, holdout: int = 0) -> None:
-    """`holdout`: the last kept episodes stay out of the dataset (offline checks of checkpoints)."""
+def convert(demos: list[pathlib.Path], variant: dict, holdout: int = 0) -> None:
+    """`demos`: one or more directories of episodes. `holdout`: the last kept episodes of the
+    first directory stay out of the dataset (offline checks of checkpoints)."""
     import numpy as np
     from lerobot.common.datasets.lerobot_dataset import HF_LEROBOT_HOME, LeRobotDataset
 
@@ -149,13 +154,16 @@ def convert(demos: pathlib.Path, variant: dict, holdout: int = 0) -> None:
                   "actions": {"dtype": "float32", "shape": (8,), "names": ["actions"]},
                   **({"tactile": {"dtype": "float32", "shape": (variant["tactile"],), "names": ["tactile"]}}
                      if "tactile" in variant else {})})
-    kept = [json.loads(line) for line in open(demos / "episodes.jsonl")]
-    kept = [r for r in kept if r.get("kept")]
-    if holdout:
-        (WORK / f"holdout_{variant['repo_id'].replace('/', '_')}.json").write_text(json.dumps([r["index"] for r in kept[-holdout:]]))
-        kept = kept[:-holdout]
-    for r in kept:
-        with np.load(demos / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
+    kept = []  # (directory, episode)
+    for n, directory in enumerate(demos):
+        here = [r for r in map(json.loads, (directory / "episodes.jsonl").read_text().splitlines()) if r.get("kept")]
+        if holdout and n == 0:
+            (WORK / f"holdout_{variant['repo_id'].replace('/', '_')}.json").write_text(json.dumps([r["index"] for r in here[-holdout:]]))
+            here = here[:-holdout]
+        kept += [(directory, r) for r in here]
+        print(f"{directory}: {len(here)} episodes", flush=True)
+    for directory, r in kept:
+        with np.load(directory / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
             ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
                                       *(["tactile"] if "tactile" in variant else []))}
@@ -169,7 +177,7 @@ def convert(demos: pathlib.Path, variant: dict, holdout: int = 0) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["convert", "norm_stats", "train", "serve"])
-    parser.add_argument("demos", nargs="?", type=pathlib.Path)
+    parser.add_argument("demos", nargs="*", type=pathlib.Path, help="convert: one or more directories of episodes")
     parser.add_argument("--exp-name", default="lora_v1")
     parser.add_argument("--steps", type=int, default=10_000)
     parser.add_argument("--batch", type=int, default=32)
@@ -177,7 +185,7 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--actions", choices=list(VARIANTS), default="velocity")
     parser.add_argument("--keep", type=int, default=2000, help="keep every n-th step's checkpoint")
-    parser.add_argument("--holdout", type=int, default=0, help="convert: last n kept episodes left out")
+    parser.add_argument("--holdout", type=int, default=0, help="convert: last n kept episodes of the first directory left out")
     parser.add_argument("--lr", type=float, help="train: peak learning rate (openpi's default: 2.5e-5); the same on --resume")
     args = parser.parse_args()
     variant = VARIANTS[args.actions]

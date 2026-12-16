@@ -543,6 +543,49 @@ Two changes at evaluation time, on the usual 52 scenes, both make it worse:
   full rack and reaches worse in an emptier one (v5 did the same: 4 lifted against 26).
 - Asking for actions twice as often does not reduce the thrown tubes; it lifts fewer.
 
+### v7 data: demonstrations from where the policy ends up
+
+v6 at 19999 mostly fails next to the cap (116 of 208 episodes lift nothing, 111 of them with
+the hand within 30 mm of it), in states no demonstration starts from: the pushed
+demonstrations leave the controller's path by a random step, not the way the policy does. v7
+keeps v6's data and adds two groups (`--actions tactile_v7`, dataset `h2d/rack_pinch_tac7`):
+
+| group | how | recorded | kept | frames |
+|---|---|---|---|---|
+| v6's demonstrations | as above; the same 30 held out | 600 | 491 used | 147 322 |
+| pushed on the way down to the cap | `record_pinch_demos.py --push --push-late --push-grasp --colors --seed 7`: also in the approach's last waypoints and the alignment, 0.02 to 0.05 rad/s | 300 | 236 | |
+| takeovers | `dagger_demos.py`: LoRA v6 step 19999 drives for 4 to 30 s, then the scripted controller finishes; only its part is recorded (DAgger, one round) | 840 | 503 | |
+| v7 | | | 1230 | 343 872 |
+
+What the controller does at a takeover depends on what it finds (`dagger_demos.Takeover`):
+
+| it finds | it does | takeovers | kept |
+|---|---|---|---|
+| the tube standing in a hole, not held | straight up as the hand is, opens there, approaches again | 493 | 421 |
+| the tube held well (under 8 degrees of tilt, pinch within 12 mm of the cap) | up to the carrying height, then on | 85 | 60 |
+| the same, the tube already at its hole | aligns and inserts | 15 | 11 |
+| the tube held badly, still in a hole | lets it go, then as the first row | 20 | 9 |
+| the open hand over the cap | on down | 3 | 2 |
+| the tube fallen or off the rack (133), or held tilted in the air (72) | no demonstration | 205 | |
+| the tube already in its hole | nothing to do | 19 | |
+
+- A takeover is kept if the tube ends in its hole and nothing new is touched: contacts the hand
+  was resting in when the controller took over do not count while it withdraws (53 of the 503),
+  and the episode stops at the first other one. 90 of the 113 that were tried and not kept
+  ended on a contact.
+- In 338 of the 503 the policy had already touched another tube, in 81 it had lifted the target.
+- Checked before recording: with a recorded demonstration driving instead of the policy, the
+  controller finished 48 of 48 takeovers at set times; re-recording v6 episodes with the
+  changed recorder gives the same states and actions.
+- What this does not cover. 84 % of the kept takeovers are a new approach: the tubes thrown
+  off the table while carried (26 of 92 lifted) get the 71 demonstrations that start with the
+  tube held, and a tube held tilted in the air gets none (lifting from there failed 5 times of
+  5 in a trial). The states are v6's: a policy trained on v7 will fail elsewhere.
+
+On rbsn-ws: `isaac/collect_v7.sh` (12 clients of 70 episodes on one policy server, spec
+seeds 5000 to 5011; 43 minutes), then `h2d_openpi.py convert /work/demos_v6
+/work/demos_v7_grasp /work/dagger_v7/s0 ... --actions tactile_v7 --holdout 30` and `norm_stats`.
+
 ### Where the checkpoints are
 
 The checkpoints of v4, v5 and v6 (13 steps, 123 GB) are on the lab NAS, in
