@@ -9,6 +9,10 @@ random step; these leave it the way the policy does. LoRA v6 at step 19999 lifts
 116 of 208 episodes, with the hand within 30 mm of the cap in 111 of them, and loses the tube
 off the table in 26 of the 92 where it lifts it: states no demonstration starts from.
 
+`--when carry` (v8): the policy drives until it has lifted the tube, then on for a time drawn in
+CARRY_DELAY, or until it lowers the tube again away from the marked hole; never lifted, no
+takeover. The controller then lifts it to its carrying height, carries it and inserts it.
+
 Per episode: a scene from `--seed` (not the demonstrations' 0 nor the evaluations' 1000..1003,
 2000..2003, 3000..3003), the policy as in pi05_mujoco.py until a time drawn in TAKEOVER, then
 `Takeover`, by what it finds:
@@ -48,6 +52,14 @@ from record_pinch_demos import demonstrate
 from h2d_skill.sim import grasp_control as GC
 
 TAKEOVER = (4.0, 30.0)  # s of the policy before the controller takes over
+# --when carry: the takeover after the policy has lifted the tube, while it carries it (v8). LoRA
+# v6 at 16000 and v7r at 19999 lift it in 29 and 20 of 52 evaluation episodes and bring it to the
+# marked hole in 0 and 3: they stop 1 to 2 holes away (18 to 38 mm, in every direction) and set it
+# down there, or hold it over the rack until the time is up.
+LIFTED = 0.03  # m, tube bottom over its starting height: the policy has lifted it
+CARRY_DELAY = (0.0, 12.0)  # s after the lift before the controller takes over
+CLEARED, LOW = 0.03, 0.03  # m over the rack's top plate: out of the rack; on the way down again
+POLICY_MAX = 40.0  # s, an evaluation's episode: not lifted by then, no takeover
 EXPERT_TIME = 45.0  # s the controller has from there
 NEAR_HOLE = 0.005  # m, tube bottom to the marked hole's centre: it is at its hole
 # Limits from 50 takeovers of LoRA v6 at 19999: held with the tube tilted over 9 degrees the
@@ -126,7 +138,23 @@ class Takeover(GC.GraspController):
             self.phase, self.waypoint = "approach", 1
 
 
-def episode(policy, spec: dict, index: int, out: Path, video: bool = False) -> dict:
+def carried(scene: T.Scene, start: np.ndarray, delay: float, state: dict) -> str | None:
+    """--when carry, at each policy period: why the controller takes over now, or None. `state`
+    keeps the time of the lift and whether the tube has been out of the rack."""
+    bottom = scene.d.qpos[scene.obj_q:scene.obj_q + 3]
+    now, top = float(scene.d.time), scene.place["top_z"]
+    if "lift_s" not in state:
+        if bottom[2] - start[2] > LIFTED:
+            state["lift_s"] = now
+        return None
+    state["cleared"] = state.get("cleared", False) or bottom[2] > top + CLEARED
+    off = np.linalg.norm(bottom[:2] - np.array(scene.place["hole"])) > NEAR_HOLE
+    if state["cleared"] and off and bottom[2] < top + LOW:
+        return "set down off the hole"  # the policy lowers the tube where it does not go in
+    return "delay" if now >= state["lift_s"] + delay else None
+
+
+def episode(policy, spec: dict, index: int, out: Path, video: bool = False, when: str = "any") -> dict:
     scene = T.Scene(spec)
     prompt = T.prompt(spec)
     cfg = scene.config
@@ -134,6 +162,8 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool = False) -> d
     start = scene.d.qpos[scene.obj_q:scene.obj_q + 3].copy()
     motors = T.DroidMotors(scene, q, positions=True)
     takeover = float(np.random.default_rng(spec["seed"] + 202).uniform(*TAKEOVER))
+    if when == "carry":
+        delay, takeover, carry = float(np.random.default_rng(spec["seed"] + 303).uniform(*CARRY_DELAY)), POLICY_MAX, {}
     wide = []
 
     def film(s: T.Scene) -> None:
@@ -141,10 +171,13 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool = False) -> d
             wide.append(s.overview())
 
     # the policy, as pi05_mujoco.episode (joint position actions, touch on)
-    chunk, used, tick = None, OPEN_LOOP, 0
+    chunk, used, tick, trigger = None, OPEN_LOOP, 0, "time"
     while tick < round(takeover * T.POLICY_HZ) * T.TICKS:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
+            if when == "carry" and (why := carried(scene, start, delay, carry)):
+                trigger = why
+                break
             ext, wrist = scene.views(obs.q)
             if used >= OPEN_LOOP:
                 joints, grip = scene.state(obs.q, motors.closure)
@@ -164,6 +197,11 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool = False) -> d
     before = scene.result()
     result = {"index": index, "spec": spec, "prompt": prompt, "takeover_s": round(float(scene.d.time), 2),
               "before": {k: before[k] for k in ("picked", "max_lift_m", "in_hole", "hole_error_mm", "touched_others")}}
+    if when == "carry":
+        result |= {"trigger": trigger, "lift_s": carry.get("lift_s"), "delay_s": round(delay, 2)}
+        if "lift_s" not in carry:  # the policy never lifted it: no carrying to take over
+            scene.close()
+            return result | {"kept": False, "phase": "not lifted", "frames": 0}
     if before["in_hole"]:  # the policy did it: nothing to demonstrate
         scene.close()
         return result | {"kept": False, "phase": "policy done", "frames": 0}
@@ -213,6 +251,9 @@ def main() -> None:
     parser.add_argument("--server", default="ws://localhost:8000")
     parser.add_argument("--videos", type=int, default=0, help="film the first n episodes (episode_<n>_overview.mp4)")
     parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
+    parser.add_argument("--when", choices=("any", "carry"), default="any",
+                        help="any: after 4 to 30 s of the policy; carry: 0 to 12 s after it lifts the tube, "
+                             "or as it sets it down off the marked hole (v8)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     from h2d_skill.sim.pi_client import PolicyClient
@@ -240,7 +281,7 @@ def main() -> None:
                 continue
             signal.alarm(WALL_TIME)
             try:
-                r = episode(policy, spec, i, args.out, i < args.videos)
+                r = episode(policy, spec, i, args.out, i < args.videos, args.when)
             except Exception as e:  # noqa: BLE001 - one bad episode must not stop the others
                 r = {"index": i, "spec": spec, "kept": False, "error": repr(e)[:300]}
             signal.alarm(0)
