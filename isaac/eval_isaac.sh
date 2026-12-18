@@ -35,7 +35,7 @@ case $MODE in
   policy)
     EXP=$1; STEP=$2; shift 2; TAG=${TAG:-${EXP}_$STEP}; OUT=${OUT:-/work${BASE#"$WORK"}/out/$TAG}
     case $ACTIONS in
-      tactile|tactile_v6|tactile_v7|tactile_v7r) CLIENT="--actions position --tactile ${TACTILE:-on} --colors" ;;
+      tactile|tactile_v6|tactile_v7|tactile_v7r|tactile_v8) CLIENT="--actions position --tactile ${TACTILE:-on} --colors" ;;
       position) CLIENT="--actions position" ;;
       *) CLIENT="--actions velocity" ;;
     esac

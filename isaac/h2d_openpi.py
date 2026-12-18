@@ -61,6 +61,10 @@ VARIANTS = {
     "tactile_v7r": {"config": "pi05_h2d_rack_tac7r_lora", "repo_id": "h2d/rack_pinch_tac7r", "horizon": 16, "delta": True,
                     "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
                     "noise": True, "max_speckle": 5.0},
+    # v8: v7r's data + takeovers while the v7r policy carries the tube (dagger_demos.py --when carry)
+    "tactile_v8": {"config": "pi05_h2d_rack_tac8_lora", "repo_id": "h2d/rack_pinch_tac8", "horizon": 16, "delta": True,
+                   "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                   "noise": True, "max_speckle": 5.0},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait

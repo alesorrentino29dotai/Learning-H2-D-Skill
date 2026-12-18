@@ -7,6 +7,7 @@
 #   ACTIONS=tactile_v6 isaac/eval_checkpoints.sh lora_v6                (same, demonstrations pushed with the tube in hand)
 #   ACTIONS=tactile_v7 isaac/eval_checkpoints.sh lora_v7                (same, + pushed near the cap and started from the v6 policy's states)
 #   ACTIONS=tactile_v7r isaac/eval_checkpoints.sh lora_v7r              (same, recorded with domain randomization: domain_rand.py)
+#   ACTIONS=tactile_v8 isaac/eval_checkpoints.sh lora_v8                (same, + takeovers while the v7r policy carries the tube)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
 #   ON_SERVER=1 HOLDOUT=/work/demos_v6 isaac/eval_checkpoints.sh ...    run on rbsn-ws itself, from the
@@ -40,6 +41,7 @@ case $ACTIONS in
   tactile_v6) CONFIG=pi05_h2d_rack_tac6_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   tactile_v7) CONFIG=pi05_h2d_rack_tac7_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   tactile_v7r) CONFIG=pi05_h2d_rack_tac7r_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
+  tactile_v8) CONFIG=pi05_h2d_rack_tac8_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
 [ -n "$SPARSE" ] && CLIENT="$CLIENT --sparse"
