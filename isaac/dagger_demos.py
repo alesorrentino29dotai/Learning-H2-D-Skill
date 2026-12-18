@@ -93,8 +93,15 @@ class Takeover(GC.GraspController):
         tilt = float(np.degrees(np.arcsin(min(1.0, np.linalg.norm(self._tilt(obs))))))
         lifted = float(bottom[2] - start[2])
         held = all(obs.touch.get(f, 0.0) > GC.TOUCH_N for f in self.grip)
+        # up in the air with the pinch point at its grasp point and a finger on it: held, if more
+        # loosely than the controller holds it (the v7r policy, in 9 of 10 carry takeovers of a
+        # test, thumb or index under TOUCH_N); the grip force control closes them again
+        in_hand = (lifted > LIFTED and any(v > GC.TOUCH_N for v in obs.touch.values())
+                   and np.linalg.norm(grip[:2]) < GRIP_OFF and abs(grip[2]) < GRIP_OFF)
+        held = held or in_hand
         self.found = {"held": bool(held), "grip_mm": [round(float(v) * 1e3, 1) for v in grip],
-                      "tilt_deg": round(tilt, 1), "lifted_mm": round(lifted * 1e3, 1)}
+                      "tilt_deg": round(tilt, 1), "lifted_mm": round(lifted * 1e3, 1),
+                      "touch": {int(f): round(float(v), 2) for f, v in obs.touch.items()}}
         if not held and (abs(lifted) > SEATED[0] or tilt > SEATED[1]):
             self.phase = "lost"
         elif not held and closure < OPEN and np.linalg.norm(grip[:2]) < ABOVE and grip[2] > -ABOVE:
