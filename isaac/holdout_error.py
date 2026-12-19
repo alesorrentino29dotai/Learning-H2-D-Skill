@@ -46,7 +46,8 @@ def main() -> None:
         with np.load(args.demos / f"episode_{index:04d}.npz") as npz:
             keep = np.flatnonzero(moving(npz["actions"]))
             demo = {k: npz[k][keep] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position",
-                                              "gripper_position", "position_actions", "tactile")}
+                                              "gripper_position", "position_actions", "tactile",
+                                              *(["exterior_image_2_left"] if "exterior_image_2_left" in npz else []))}
             prompt = str(npz["prompt"])
         n = len(keep)
         for t in range(0, n, args.every):
@@ -54,6 +55,8 @@ def main() -> None:
                        "observation/wrist_image_left": resize_with_pad(demo["wrist_image_left"][t]),
                        "observation/joint_position": demo["joint_position"][t].astype(np.float64),
                        "observation/gripper_position": demo["gripper_position"][t].astype(np.float64), "prompt": prompt}
+            if "exterior_image_2_left" in demo:  # v9: the rack close up
+                request["observation/exterior_image_2_left"] = demo["exterior_image_2_left"][t]
             if args.tactile == "on":
                 request["observation/tactile"] = demo["tactile"][t].astype(np.float64)
             chunk = np.asarray(policy.infer(request)["actions"])[:HORIZON]

@@ -67,6 +67,12 @@ VARIANTS = {
     "tactile_v8": {"config": "pi05_h2d_rack_tac8_lora", "repo_id": "h2d/rack_pinch_tac8", "horizon": 16, "delta": True,
                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
                    "noise": True, "max_speckle": 5.0},
+    # v9: the hole named by the rack's printed labels ("hole B7"), no frame on it, and a third image,
+    # the rack close up (rack_task.RACK_VIEW), in pi0.5's third camera slot; v7r's recipe, recorded anew
+    # (record_pinch_demos.py --labels)
+    "tactile_v9": {"config": "pi05_h2d_rack_tac9_lora", "repo_id": "h2d/rack_pinch_tac9", "horizon": 16, "delta": True,
+                   "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                   "noise": True, "max_speckle": 5.0, "rack": 224},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
@@ -114,6 +120,7 @@ class TouchInputs:
 
     model_type: object = None
     noise: bool = False
+    rack: bool = False  # v9: the rack's close-up image in pi0.5's third camera slot (DroidInputs leaves it empty, masked)
 
     def __call__(self, data: dict) -> dict:
         import numpy as np
@@ -131,6 +138,9 @@ class TouchInputs:
             forces = np.clip(touch[half:] + rng.normal(0.0, TOUCH_NOISE, half), 0.0, 1.0)
             touch = np.concatenate([flags, forces]).astype(np.float32)
         out["state"] = np.concatenate([out["state"], touch])
+        if self.rack:
+            out["image"]["right_wrist_0_rgb"] = droid_policy._parse_image(data["observation/exterior_image_2_left"])  # noqa: SLF001
+            out["image_mask"]["right_wrist_0_rgb"] = np.True_
         return out
 
 
@@ -154,6 +164,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
             delta: bool = False
             tactile: bool = False
             noise: bool = False
+            rack: bool = False
 
             def create(self, assets_dirs, model_config):
                 repack = T.Group(inputs=[T.RepackTransform({
@@ -162,8 +173,9 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
                     "observation/joint_position": "joint_position",
                     "observation/gripper_position": "gripper_position",
                     "actions": "actions", "prompt": "prompt",
-                    **({"observation/tactile": "tactile"} if self.tactile else {})})])
-                inputs = [TouchInputs(model_type=model_config.model_type, noise=self.noise) if self.tactile
+                    **({"observation/tactile": "tactile"} if self.tactile else {}),
+                    **({"observation/exterior_image_2_left": "exterior_image_2_left"} if self.rack else {})})])
+                inputs = [TouchInputs(model_type=model_config.model_type, noise=self.noise, rack=self.rack) if self.tactile
                           else droid_policy.DroidInputs(model_type=model_config.model_type)]
                 outputs = [droid_policy.DroidOutputs()]
                 if self.delta:  # arm joints as delta to the state, gripper absolute (openpi's ALOHA / DROID position recipes)
@@ -178,7 +190,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
         C._CONFIGS_DICT[v["config"]] = C.TrainConfig(  # noqa: SLF001 - openpi has no public registry
             name=v["config"], model=model,
             data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"],
-                             tactile="tactile" in v, noise=v.get("noise", False)),
+                             tactile="tactile" in v, noise=v.get("noise", False), rack="rack" in v),
             weight_loader=weight_loaders.CheckpointWeightLoader(v["weights"]),
             freeze_filter=model.get_freeze_filter(), ema_decay=None,
             num_train_steps=steps, batch_size=batch, num_workers=8,
@@ -203,7 +215,9 @@ def convert(demos: list[pathlib.Path], variant: dict, holdout: int = 0) -> None:
                   "gripper_position": {"dtype": "float32", "shape": (1,), "names": ["gripper_position"]},
                   "actions": {"dtype": "float32", "shape": (8,), "names": ["actions"]},
                   **({"tactile": {"dtype": "float32", "shape": (variant["tactile"],), "names": ["tactile"]}}
-                     if "tactile" in variant else {})})
+                     if "tactile" in variant else {}),
+                  **({"exterior_image_2_left": image | {"shape": (variant["rack"], variant["rack"], 3)}}
+                     if "rack" in variant else {})})
     kept = []  # (directory, episode)
     for n, directory in enumerate(demos):
         here = [r for r in map(json.loads, (directory / "episodes.jsonl").read_text().splitlines()) if r.get("kept")]
@@ -217,7 +231,8 @@ def convert(demos: list[pathlib.Path], variant: dict, holdout: int = 0) -> None:
         with np.load(directory / f"episode_{r['index']:04d}.npz") as npz:  # read each array once: npz decompresses per access
             task = str(npz["prompt"])
             ep = {k: npz[k] for k in ("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position",
-                                      *(["tactile"] if "tactile" in variant else []))}
+                                      *(["tactile"] if "tactile" in variant else []),
+                                      *(["exterior_image_2_left"] if "rack" in variant else []))}
             ep["actions"], velocity = npz[variant["key"]], npz["actions"]
         if "max_speckle" in variant and (dots := speckle(ep["exterior_image_1_left"][0])) > variant["max_speckle"]:
             speckled.append([str(directory), r["index"], round(dots, 2)])

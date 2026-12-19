@@ -101,6 +101,8 @@ def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.
             for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position", "tactile"),
                             (ext, wrist, joints, grip, scene.touch())):
                 frames[k].append(v)
+            if (rack := scene.rack_view()) is not None:  # v9: the rack close up
+                frames.setdefault("exterior_image_2_left", []).append(rack)
             if on_frame is not None and on_frame(scene):
                 break
             if pusher is not None:
@@ -155,10 +157,12 @@ def main() -> None:
     parser.add_argument("--push-grasp", action="store_true", help="with --push: also on the way down to the cap (v7)")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
+    parser.add_argument("--labels", action="store_true", help="with --colors: the hole named by the rack's labels, "
+                        "no frame, and the rack's close-up image (v9)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng, args.colors, args.rand), args.out, i, args.push, args.push_late, args.push_grasp)
+    jobs = [(T.sample_spec(rng, args.colors, args.rand, args.labels), args.out, i, args.push, args.push_late, args.push_grasp)
             for i in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()

@@ -93,7 +93,8 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
                 request = {"observation/exterior_image_1_left": resize_with_pad(ext),
                            "observation/wrist_image_left": resize_with_pad(wrist),
                            "observation/joint_position": joints.astype(np.float64),
-                           "observation/gripper_position": grip.astype(np.float64), "prompt": prompt}
+                           "observation/gripper_position": grip.astype(np.float64), "prompt": prompt,
+                           **scene.rack_request()}
                 if tactile != "none":  # "off": the policy is told nothing touches (does it use touch?)
                     touch = scene.touch() if tactile == "on" else np.zeros(2 * len(T.TOUCH_PARTS), np.float32)
                     request["observation/tactile"] = touch.astype(np.float64)
@@ -144,6 +145,7 @@ def main() -> None:
     parser.add_argument("--open-loop", type=int, default=OPEN_LOOP, help="actions run from each chunk before asking again")
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     parser.add_argument("--sparse", action="store_true", help="rack empty but for the target and the distractors")
+    parser.add_argument("--labels", action="store_true", help="with --colors: the hole named by the rack's labels (v9)")
     parser.add_argument("--overview", action="store_true", help="also film the robot's whole upper body (episode_<n>_overview.mp4)")
     parser.add_argument("--tactile", choices=["none", "on", "off"], default="none",
                         help="send the touch (v5 policies); off: send zeros, an ablation")
@@ -171,7 +173,7 @@ def main() -> None:
         policy = PolicyClient(args.server)
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
-            res = episode(policy, T.sample_spec(rng, args.colors) | ({"sparse": True} if args.sparse else {}), i, args.out, i < args.videos, args.label,
+            res = episode(policy, T.sample_spec(rng, args.colors, labels=args.labels) | ({"sparse": True} if args.sparse else {}), i, args.out, i < args.videos, args.label,
                           positions=positions, open_loop=args.open_loop, tactile=args.tactile, overview=args.overview)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)

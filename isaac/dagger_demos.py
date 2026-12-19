@@ -187,7 +187,8 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool = False, when
                     "observation/wrist_image_left": resize_with_pad(wrist),
                     "observation/joint_position": joints.astype(np.float64),
                     "observation/gripper_position": grip.astype(np.float64),
-                    "observation/tactile": scene.touch().astype(np.float64), "prompt": prompt})["actions"])
+                    "observation/tactile": scene.touch().astype(np.float64), "prompt": prompt,
+                    **scene.rack_request()})["actions"])
                 used = 0
             motors.act(chunk[used])
             used += 1
@@ -253,6 +254,7 @@ def main() -> None:
     parser.add_argument("--server", default="ws://localhost:8000")
     parser.add_argument("--videos", type=int, default=0, help="film the first n episodes (episode_<n>_overview.mp4)")
     parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
+    parser.add_argument("--labels", action="store_true", help="the hole named by the rack's labels (v9)")
     parser.add_argument("--when", choices=("any", "carry"), default="any",
                         help="any: after 4 to 30 s of the policy; carry: 0 to 12 s after it lifts the tube, "
                              "or as it sets it down off the marked hole (v8)")
@@ -273,7 +275,7 @@ def main() -> None:
                 raise
             time.sleep(5)
     rng = np.random.default_rng(args.seed)
-    specs = [T.sample_spec(rng, colors=True, rand=args.rand) for _ in range(args.episodes)]
+    specs = [T.sample_spec(rng, colors=True, rand=args.rand, labels=args.labels) for _ in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()
     kept = 0

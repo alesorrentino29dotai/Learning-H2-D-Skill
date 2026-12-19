@@ -74,11 +74,13 @@ def rack_layout(pick, hole) -> dict:
             for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
 
 
-def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None):
+def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None, labels: bool = False):
     """Model, picked tube's name, placed objects, and the controller's `place` target.
     `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in. `marker`:
     rgba of a square frame drawn on the rack's top around the hole (visual only, no contact).
-    `only`: the (row, col) of the other tubes that stay, the rest of the rack empty."""
+    `only`: the (row, col) of the other tubes that stay, the rest of the rack empty.
+    `labels`: the printed row / column labels around the rack and the camera on it (v9,
+    add_rack_labels)."""
     import warnings
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
@@ -101,6 +103,8 @@ def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None):
             L.add_mujoco(spec_m, obj, pos)
         if marker is not None:
             add_hole_marker(spec_m, rack_pos + [hole[0], hole[1], L.RACK_D13.size[2]], marker)
+        if labels:
+            add_rack_labels(spec_m, rack_pos)
         m = spec_m.compile()
     place = {"hole": (rack_pos[:2] + hole).tolist(), "top_z": float(rack_pos[2] + L.RACK_D13.size[2]),
              # held from above the tube swings in the pinch and lets the holes guide it: it is
@@ -119,6 +123,43 @@ def add_hole_marker(spec_m, center, rgba, bar: float = 0.002) -> None:
         spec_m.worldbody.add_geom(name=f"hole_marker_{i}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[sx, sy, 0.0008],
                                   pos=[center[0] + dx, center[1] + dy, center[2] + 0.0008], rgba=list(rgba),
                                   contype=0, conaffinity=0)
+
+
+# Printed labels (v9): rows A..E, columns 1..10, as on the tray the rack stands in, so that a
+# hole can be named the way a lab names it ("B7") and read from the images. Squares of
+# LABEL_SIZE flat on the table, LABEL_GAP off the rack's walls, on all four sides; the text's top
+# turned LABEL_HEADING from the world's x axis (toward the robot's side, away from the scene
+# camera, which looks at the rack from beyond it: readable in its images). PNGs from
+# make_rack_labels.py. Row r is the rack's y index (hole_centers), column c its x index.
+LABEL_DIR = Path(__file__).parent / "rack_labels"
+LABEL_SIZE = 0.016  # m, under the 18 mm column pitch: about 7 pixels in the rack image
+LABEL_GAP = 0.003  # m
+LABEL_HEADING = 150.0  # deg, the scene camera's azimuth: the text's top points along its view
+ROWS = "ABCDE"
+
+
+def add_rack_labels(spec_m, rack_pos) -> None:
+    """Visual only (contype / conaffinity 0), 0.4 mm thick: nothing touches them. Also the camera
+    `rack_cam` (rack_task.Scene aims it)."""
+    sx, sy, _ = L.RACK_D13.size
+    centers = L.RACK_D13.hole_centers()
+    cols = L.RACK_D13.cols
+    off = LABEL_GAP + LABEL_SIZE / 2
+    items = [(str(c + 1), centers[c][0], side * (sy / 2 + off)) for c in range(cols) for side in (-1, 1)]
+    items += [(ROWS[r], side * (sx / 2 + off), centers[r * cols][1]) for r in range(L.RACK_D13.rows) for side in (-1, 1)]
+    # the box's top face shows the texture with its top along the geom's +y: turned so that +y lies along LABEL_HEADING
+    yaw = np.radians(LABEL_HEADING - 90.0)
+    quat = [np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)]
+    for text in {t for t, _, _ in items}:
+        spec_m.add_texture(name=f"label_{text}", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(LABEL_DIR / f"{text}.png"))
+        mat = spec_m.add_material(name=f"label_{text}")
+        mat.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"label_{text}"
+    for i, (text, x, y) in enumerate(items):
+        spec_m.worldbody.add_geom(name=f"rack_label_{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                  size=[LABEL_SIZE / 2, LABEL_SIZE / 2, 0.0002], quat=quat,
+                                  pos=[rack_pos[0] + x, rack_pos[1] + y, rack_pos[2] + 0.0002],
+                                  material=f"label_{text}", contype=0, conaffinity=0)
+    spec_m.worldbody.add_camera(name="rack_cam", pos=[0.0, 0.0, 2.0], fovy=30.0)
 
 
 def run(kind: str = "tube", offset=(0.0, 0.0), render: bool = True, urdf: Path = URDF,

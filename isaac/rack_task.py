@@ -10,6 +10,8 @@ the scripted pinch was found to hold (isaac/README.md, sensitivity).
 The policy's view, in DROID's terms (openpi's `pi05_droid`):
 - `exterior_image_1_left`: the scene camera, `wrist_image_left`: a camera following the
   right hand, both 320 x 180 (DROID's resolution; openpi pads them to 224 x 224);
+- v9 (`labels`): `exterior_image_2_left`, the rack seen close up, 224 x 224 (Scene.rack_view):
+  the printed labels are unreadable in the scene camera's 320 x 180 (a label 1 to 2 pixels);
 - `joint_position`: the 7 joints of the H2-D's right arm, `gripper_position`: the closure of
   the thumb-index pinch, 0 open .. 1 closed;
 - actions: 7 joint velocities (rad/s) + gripper position, at 15 Hz. A velocity moves the
@@ -53,6 +55,12 @@ CAP_COLORS = {"red": (0.85, 0.08, 0.08, 1.0), "blue": (0.10, 0.30, 0.95, 1.0),
 DISTRACTORS = 2
 MARKER = ("orange", (1.0, 0.50, 0.0, 1.0))
 TOP_CAMERA = {"elevation": -55.0, "distance": 0.5}
+# v9: the hole is named by the rack's printed labels ("hole B7", grasp_mujoco.add_rack_labels), no
+# frame on it. The labels are 1 to 2 pixels in the scene camera, so a third image shows the rack
+# close up: a camera at the scene camera's place (the same jitter), aimed at where the rack's
+# tray stands (not at the rack's own, jittered place) with a narrower field of view, as a fixed
+# crop of a higher resolution camera on the bench would. Nothing tells it where the hole is.
+RACK_VIEW = {"size": 224, "fovy": 34.0, "lookat_z": 0.02}  # lookat: the rack's nominal centre, 2 cm up
 # the robot's whole upper body and the rack, from its front right: for the videos, no policy sees it
 OVERVIEW = {"lookat": [0.25, -0.05, 1.10], "distance": 1.45, "azimuth": 150.0, "elevation": -15.0, "size": (480, 640)}
 
@@ -72,8 +80,10 @@ def valid_pair(pick, hole) -> bool:
     return abs(pick[1] - hole[1]) >= 3 and tuple(pick) not in free
 
 
-def sample_spec(rng: np.random.Generator, colors: bool = False, rand: bool = False) -> dict:
-    """`rand`: also the domain randomization of v7r (domain_rand.py), from a generator of its own."""
+def sample_spec(rng: np.random.Generator, colors: bool = False, rand: bool = False, labels: bool = False) -> dict:
+    """`rand`: also the domain randomization of v7r (domain_rand.py), from a generator of its own.
+    `labels` (with `colors`): the hole named by the rack's labels instead of a frame (v9); it draws
+    nothing, the other fields are those of the same seed without it."""
     while True:
         pick = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
         hole = (int(rng.integers(0, 5)), int(rng.integers(0, 10)))
@@ -87,7 +97,7 @@ def sample_spec(rng: np.random.Generator, colors: bool = False, rand: bool = Fal
         "friction": round(float(rng.uniform(*FRICTION)), 3),
         "hand_kp": round(float(rng.uniform(*HAND_KP)), 2),
         "camera": {k: round(float(rng.uniform(-v, v)), 4) for k, v in CAMERA_JITTER.items()},
-    } | (_colors(rng) if colors else {}) | (_rand(rng) if rand else {})
+    } | (_colors(rng) if colors else {}) | (_rand(rng) if rand else {}) | ({"labels": True} if labels else {})
 
 
 def _rand(rng: np.random.Generator) -> dict:
@@ -101,7 +111,14 @@ def _colors(rng: np.random.Generator) -> dict:
     return {"cap": order[0], "distractors": order[1:1 + DISTRACTORS]}
 
 
+def hole_name(rc) -> str:
+    """(row, col) as the rack's labels name it: (1, 6) -> "B7"."""
+    return f"{G.ROWS[rc[0]]}{rc[1] + 1}"
+
+
 def prompt(spec: dict) -> str:
+    if spec.get("labels"):
+        return f"take the tube with the {spec['cap']} cap and put it into hole {hole_name(spec['hole'])}"
     if "cap" in spec:
         return f"take the tube with the {spec['cap']} cap and put it into the hole marked in {MARKER[0]}"
     (r0, c0), (r1, c1) = spec["pick"], spec["hole"]
@@ -122,8 +139,9 @@ class Scene:
         try:
             # "sparse": the rack empty but for the target and the distractors (how much does the crowd weigh?)
             m, body, _, place, others = G.build_rack(tuple(spec["pick"]), tuple(spec["hole"]), spec["seed"],
-                                                     marker=MARKER[1] if "cap" in spec else None,
-                                                     only=set(coloured) if spec.get("sparse") else None)
+                                                     marker=MARKER[1] if "cap" in spec and not spec.get("labels") else None,
+                                                     only=set(coloured) if spec.get("sparse") else None,
+                                                     labels=bool(spec.get("labels")))
         finally:
             G.RACK["position"] = position
         if "cap" in spec:
@@ -158,6 +176,40 @@ class Scene:
         self.scene_cam.distance = cam["distance"] + jitter["distance"]
         self.scene_cam.azimuth = cam["azimuth"] + jitter["azimuth"]
         self.scene_cam.elevation = cam["elevation"] + jitter["elevation"]
+        self.rack_renderer = None
+        if spec.get("labels"):
+            self._aim_rack_cam(position)
+
+    def _aim_rack_cam(self, rack_xy) -> None:
+        """`rack_cam` at the scene camera's eye, looking at the rack's nominal centre (RACK_VIEW)."""
+        m, c = self.m, self.scene_cam
+        az, el = np.radians(c.azimuth), np.radians(c.elevation)
+        forward = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+        eye = np.array(c.lookat) - c.distance * forward
+        target = np.array([rack_xy[0], rack_xy[1], G.RACK["table_z"] + RACK_VIEW["lookat_z"]])
+        f = (target - eye) / np.linalg.norm(target - eye)
+        x = np.cross(f, [0.0, 0.0, 1.0])
+        x /= np.linalg.norm(x)
+        z = -f  # a camera looks along its -z, y up
+        y = np.cross(z, x)
+        quat = np.zeros(4)
+        mujoco.mju_mat2Quat(quat, np.column_stack([x, y, z]).flatten())
+        cam = m.camera("rack_cam").id
+        m.cam_pos[cam], m.cam_quat[cam], m.cam_fovy[cam] = eye, quat, RACK_VIEW["fovy"]
+        mujoco.mj_forward(m, self.d)
+        self.rack_renderer = mujoco.Renderer(m, RACK_VIEW["size"], RACK_VIEW["size"])
+
+    def rack_request(self) -> dict:
+        """The third image of a policy request: {} without labels."""
+        rack = self.rack_view()
+        return {} if rack is None else {"observation/exterior_image_2_left": rack}
+
+    def rack_view(self) -> np.ndarray | None:
+        """v9's third image, the rack close up, 224 x 224; None without labels."""
+        if self.rack_renderer is None:
+            return None
+        self.rack_renderer.update_scene(self.d, camera="rack_cam")
+        return self.rack_renderer.render().copy()
 
     def views(self, q: dict) -> tuple[np.ndarray, np.ndarray]:
         """Scene and wrist images, 180 x 320."""
@@ -222,6 +274,8 @@ class Scene:
 
     def close(self) -> None:
         self.renderer.close()
+        if self.rack_renderer is not None:
+            self.rack_renderer.close()
         if self.wide is not None:
             self.wide.close()
 
