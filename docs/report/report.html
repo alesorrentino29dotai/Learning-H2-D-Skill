@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>π0.5 con LoRA su Unitree H2-D: spostamento di provette in un rack, iterazioni v1-v8</title>
+<style>
+  @page { size: A4; margin: 18mm 17mm 20mm 17mm; }
+  body { font-family: "Latin Modern Roman", "CMU Serif", "Times New Roman", serif; font-size: 10.2pt;
+         line-height: 1.42; color: #111; max-width: 176mm; margin: 0 auto; }
+  h1 { font-size: 17pt; text-align: center; margin: 0 0 6pt; line-height: 1.25; }
+  .authors { text-align: center; font-size: 10.5pt; margin-bottom: 2pt; }
+  .meta { text-align: center; font-size: 9pt; color: #444; margin-bottom: 12pt; }
+  .draft { border: 1px solid #b00; color: #800; font-size: 8.5pt; padding: 4pt 8pt; margin: 8pt 0 12pt; }
+  .abstract { margin: 0 8mm 12pt; font-size: 9.8pt; text-align: justify; }
+  .abstract b { display: block; text-align: center; margin-bottom: 3pt; }
+  h2 { font-size: 12.5pt; margin: 16pt 0 5pt; break-after: avoid; }
+  h3 { font-size: 11pt; margin: 11pt 0 4pt; break-after: avoid; }
+  p { text-align: justify; margin: 0 0 6pt; }
+  ul, ol { margin: 0 0 6pt; padding-left: 16pt; }
+  li { margin-bottom: 2pt; }
+  table { border-collapse: collapse; margin: 6pt auto 4pt; font-size: 8.6pt; break-inside: avoid; }
+  th, td { padding: 2.2pt 5pt; text-align: left; vertical-align: top; }
+  thead th { border-top: 1.3px solid #000; border-bottom: 0.8px solid #000; }
+  tbody tr:last-child td { border-bottom: 1.3px solid #000; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .caption { font-size: 8.8pt; text-align: justify; margin: 2pt 4mm 10pt; color: #222; }
+  figure { margin: 8pt 0 4pt; break-inside: avoid; text-align: center; }
+  figure img { max-width: 100%; }
+  code { font-family: "DejaVu Sans Mono", monospace; font-size: 8.6pt; }
+  .small { font-size: 9pt; }
+  .refs li { font-size: 9pt; }
+</style>
+</head>
+<body>
+
+<h1>Fine-tuning di π0.5 con LoRA per spostare provette in un rack con un Unitree H2-D simulato:<br>otto iterazioni di dati e training (v1-v8)</h1>
+<div class="authors">Alessandro Sorrentino, Robosan</div>
+<div class="meta">Rapporto tecnico interno · bozza del 19 dicembre 2026 · redatto con Claude Code · repository <code>Learning-H2-D-Skill</code>, commit di riferimento <code>b2e737b</code></div>
+
+<div class="draft">Bozza da rivedere. Tutti i dati sono sintetici: scene MuJoCo e dimostrazioni di un controllore scriptato, nessun dato di pazienti o campioni reali. Simulazione non validata sul robot reale. Prototipo non regolamentato.</div>
+
+<div class="abstract"><b>Sommario</b>
+Addestriamo il modello visione-linguaggio-azione π0.5 (openpi) con adattatori LoRA a prendere una provetta da 13×100 mm da un rack da 50 posti pieno a metà e a infilarla in un foro indicato, con il braccio destro di un Unitree H2-D e una mano Dex5 in MuJoCo, senza toccare le altre provette. In otto iterazioni abbiamo cambiato il tipo di azione (da velocità a posizione), aggiunto il tatto allo stato, reso il bersaglio visibile (tappo colorato, foro marcato), aggiunto dimostrazioni perturbate, randomizzazione di dominio e dati DAgger raccolti dove la policy sbaglia. La migliore policy (v6, passo 19 999) mette la provetta nel foro giusto in 7 episodi su 208 e completa il compito senza contatti in 3 (1,4 %, intervallo al 95 % 0,3-4,2 %). La valutazione per fasi mostra che il collo di bottiglia non è più la presa (fino a 34 su 52), ma il trasporto: la policy porta la provetta a 1-2 fori da quello marcato. La randomizzazione (v7r) non ha ridotto il divario verso Isaac Sim. v8 aggiunge 532 dimostrazioni di correzione durante il trasporto, ma al passo 19 999 non porta nessuna provetta sul foro giusto (0 su 52, contro 3 di v6 e v7r) e prende meno di v7r (19 contro 26); a parità di passi vede però ogni episodio meno volte (1,15 epoche contro 4,3 di v6), quindi il confronto non è ancora alla pari.</div>
+
+<h2>1 Introduzione</h2>
+<p>L'obiettivo di fondo è un confronto di modelli VLA (π0.5, poi GR00T e UnifoLM-VLA di Unitree) sullo stesso compito, con metriche per fase. La condizione concordata per iniziare il confronto è un tasso di successo misurabile con π0.5, o in alternativa una versione più facile del compito. Questo rapporto raccoglie cosa è stato provato con π0.5, perché, e con quali risultati, per decidere i prossimi passi.</p>
+<p>Il compito è scelto perché vicino a un gesto di laboratorio (spostare provette Vacutainer tra posizioni di un rack) e perché è difficile per precisione: fori da 14 mm per provette da 13 mm, passo di 18 mm tra le colonne e 19,2 mm tra le righe, e una presa a pinza dall'alto in cui il dito della Dex5 (circa 16 mm) è più largo dello spazio tra due tappi (2,5 mm).</p>
+
+<h2>2 Compito, ambiente e valutazione</h2>
+<h3>2.1 Scena e criterio di successo</h3>
+<p>Rack Sarstedt D13 5×10 (180×96 mm) su un tavolo a 0,84 m, pieno di provette tranne 13 posti attorno alla provetta da prendere e al foro di destinazione (lo spazio che serve alla pinza ruotata di 35°). Dalla v5 il bersaglio è indicato da ciò che le camere vedono: tappo rosso, blu, bianco o nero (altre due provette portano gli altri colori) e una cornice arancione attorno al foro di destinazione; il prompt è del tipo <i>"take the tube with the black cap and put it into the hole marked in orange"</i>. Ogni episodio estrae posizione del rack (±1 cm), camera esterna (±1 cm, ±3°), volume di liquido, attrito polpastrello-tappo (0,5-1,5), attrito torsionale (1-20 mm) e guadagno della mano (kp 4-12).</p>
+<p><b>Successo</b>: provetta inserita (fondo sulla base e asse dentro il foro quadrato a entrambe le piastre) e nessun'altra provetta toccata, né dalla mano né dalla provetta, in 40 s.</p>
+
+<h3>2.2 Osservazioni e azioni</h3>
+<p>Formato dei dati DROID, lo stesso della ricetta di fine-tuning DROID di openpi (che dalla v4 seguiamo, partendo da <code>pi05_base</code>): di DROID usiamo solo la struttura dei dati e le trasformazioni di openpi, non i pesi. Camera esterna e camera sul polso destro a 320×180, stato con i 7 giunti del braccio destro e la chiusura della pinza pollice-indice (0-1), e dalla v5 12 valori tattili (contatto e forza/10 N per palmo e dita). Azioni a 15 Hz: fino alla v3 velocità dei giunti; dalla v4 posizioni dei giunti come delta rispetto allo stato più la posizione assoluta della pinza, orizzonte 16, di cui il client esegue 8 prima di chiedere un nuovo chunk. Latenza mediana della policy circa 96 ms per richiesta.</p>
+
+<h3>2.3 Protocollo di valutazione</h3>
+<ul>
+<li><b>Closed loop</b>: 52 scene fisse (4 client da 13, seed delle specifiche 1000-1003, mai usati nei dati), tatto attivo. Metriche: successo, provetta nel foro, provetta presa (sollevata di oltre 2 cm), episodi senza contatti, distanza minima mediana tra punto di presa e tappo, episodi entro 10 mm dal tappo. I seed 3000-3003 sono serviti per misurare v6 su 156 scene in più; i seed 2000-2003 restano inutilizzati come test finale.</li>
+<li><b>Hold-out</b> (dalla v6): errore delle 8 azioni eseguite sui 30 episodi dimostrativi v6 mai visti in training, in mrad sui giunti del braccio; una policy che tiene il braccio fermo fa 41,5 mrad. È una misura open-loop, senza la varianza del rollout.</li>
+<li><b>Fasi</b> (<code>isaac/phases.py</code>): <i>trova</i> (tappo entro 10 mm), <i>presa</i> (sollevata &gt; 2 cm), <i>sollevata</i> (≥ 10 cm), <i>portata</i> (presa, a ≤ 5 mm dal foro e inclinata ≤ 10°), <i>inserita</i>, <i>successo</i>. Le provette prese e non portate sono classificate come cadute dal tavolo, rovesciate (&gt; 30°) o posate altrove.</li>
+<li><b>Sim2sim</b>: le stesse scene in Isaac Sim 6.0.1 (PhysX), con le immagini di Isaac o con quelle di MuJoCo dello stesso stato.</li>
+</ul>
+
+<h2>3 Metodo</h2>
+<p>π0.5 di openpi (JAX), con adattatori LoRA sul backbone PaliGemma 2B (<code>gemma_2b_lora</code>) e sull'action expert da 300M (<code>gemma_300m_lora</code>), pesi base congelati, senza EMA. Dalla v4 si parte da <code>pi05_base</code> con azioni in posizione, come il fine-tuning DROID di openpi; v1-v3 partivano da <code>pi05_droid</code>. Normalizzazione con le statistiche dei nostri dati (i range dei giunti dell'H2-D non sono quelli del Franka). Batch 32, 20 000 passi (v1: 10 000), schedule coseno di openpi (warm-up 1000 passi, decadimento su 30 000 passi fino a un decimo del picco), checkpoint ogni 2000 passi. Un passo richiede circa 3,3 s su una RTX 5090 da 32 GB: un training da 20 000 passi dura circa 19 ore, più 12-15 minuti per ogni pausa di valutazione.</p>
+<p>Le dimostrazioni vengono da un controllore scriptato ad anello chiuso (pinza dall'alto, inserimento guidato dal contatto), registrato a 15 Hz; si tiene un episodio solo se la provetta finisce nel foro senza altri contatti. Tutto gira in container Docker su rbsn-ws.</p>
+
+<h2>4 Le iterazioni</h2>
+<p>Ogni versione cambia ciò che la precedente ha mostrato essere sbagliato. La Tabella 1 riassume cosa è cambiato e perché; la Tabella 2 i dati.</p>
+<table>
+<thead><tr><th>ver.</th><th>cosa cambia</th><th>perché</th><th>esito principale</th></tr></thead>
+<tbody>
+<tr><td>v1</td><td>LoRA su <code>pi05_droid</code>, azioni in velocità, orizzonte 15</td><td>primo tentativo nel formato più vicino al checkpoint</td><td>0 prese fino a 9999: la mano si ferma sopra il rack dove il controllore fa una pausa</td></tr>
+<tr><td>v2</td><td>tolte dal dataset le pause del controllore</td><td>scena ferma e azione ferma insegnano a fermarsi</td><td>si ferma ancora sopra il rack</td></tr>
+<tr><td>v3</td><td>dimostrazioni perturbate (DART): fuori traiettoria per qualche frame, poi la correzione</td><td>dare esempi di recupero</td><td>invariato; openpi consiglia azioni in posizione</td></tr>
+<tr><td>v4</td><td>azioni in posizione (delta) da <code>pi05_base</code>, orizzonte 16</td><td>raccomandazione openpi per DROID</td><td>la mano scende al rack (tappo a 38 mm) ma su una o due provette sbagliate: "riga 3, colonna 7" non si vede</td></tr>
+<tr><td>v5</td><td>tatto nello stato; bersaglio indicato da tappo colorato e foro marcato</td><td>rendere il bersaglio osservabile; sentire la presa</td><td>trova il tappo giusto (6 mm), 26 prese su 52, ma rilascia a 39-66 mm dal foro; 0 successi</td></tr>
+<tr><td>v6</td><td>anche spinte con la provetta in mano; prova del learning rate (5e-4, 1e-4, 2,5e-5) a 4000 passi, poi 1e-4 fino a 20 000</td><td>insegnare a correggere durante il trasporto; il default di openpi era lento</td><td><b>primo successo</b>: a 19 999 1/52, 3 nel foro; su 208 scene 3 successi e 7 nel foro</td></tr>
+<tr><td>v7</td><td>dati: spinte nella discesa al tappo + 503 subentri (DAgger) dalla policy v6</td><td>116 su 208 episodi v6 falliscono vicino al tappo, in stati che nessuna dimostrazione copre</td><td>non addestrata: sostituita da v7r dopo il confronto con Isaac</td></tr>
+<tr><td>v7r</td><td>v7 con randomizzazione di dominio (contatti, massa, smorzamenti, latenza, luci) e rumore su stato e tatto in training</td><td>in Isaac la policy v6 si avvicina meno al tappo (23 contro 7,5 mm): per le immagini e per i contatti rigidi</td><td>in MuJoCo simile a v6 (26 prese, 2 nel foro, 0 successi); in Isaac 0 prese su 12: il divario resta</td></tr>
+<tr><td>v8</td><td>v7r + 532 subentri del controllore mentre la policy v7r trasporta la provetta</td><td>la policy prende ma sbaglia foro di 1-2 posizioni, e dopo averla posata non recupera</td><td>a 19 999: 19 prese, 0 portate sul foro giusto, 3 in un altro foro, 0 nel foro: peggio di v7r su ogni fase</td></tr>
+</tbody></table>
+<div class="caption">Tabella 1. Le iterazioni. Esiti sulle 52 scene di valutazione, salvo dove indicato.</div>
+
+<table>
+<thead><tr><th>ver.</th><th>composizione del dataset di training</th><th class="n">episodi</th><th class="n">frame</th><th class="n">passi</th><th class="n">epoche*</th></tr></thead>
+<tbody>
+<tr><td>v1</td><td>dimostrazioni scriptate (292 tenute su 300)</td><td class="n">292</td><td class="n">91 533</td><td class="n">10 000</td><td class="n">3,5</td></tr>
+<tr><td>v2</td><td>come v1, senza pause</td><td class="n">292</td><td class="n">80 407</td><td class="n">2000†</td><td class="n"></td></tr>
+<tr><td>v3</td><td>perturbate (DART)</td><td class="n">267</td><td class="n"></td><td class="n">2000†</td><td class="n"></td></tr>
+<tr><td>v4</td><td>come v3, azioni in posizione</td><td class="n">267</td><td class="n">73 467</td><td class="n">4000†</td><td class="n"></td></tr>
+<tr><td>v5</td><td>spinte prima della presa, bersaglio colorato (542 tenute, 30 fuori)</td><td class="n">512</td><td class="n">140 609</td><td class="n">20 000</td><td class="n">4,6</td></tr>
+<tr><td>v6</td><td>v5 + spinte con la provetta in mano (521 tenute, 30 fuori)</td><td class="n">491</td><td class="n">147 322</td><td class="n">20 000</td><td class="n">4,3</td></tr>
+<tr><td>v7r</td><td>presa scriptata 375/600, spinte tardive 692/1000, subentri della policy v6 488/840; tutto randomizzato (30 fuori)</td><td class="n">1525</td><td class="n">456 422</td><td class="n">20 000</td><td class="n">1,4</td></tr>
+<tr><td>v8</td><td>v7r + subentri durante il trasporto della policy v7r 532/3000</td><td class="n">2057</td><td class="n">554 726</td><td class="n">20 000</td><td class="n">1,15</td></tr>
+</tbody></table>
+<div class="caption">Tabella 2. Dati. *Epoche = 20 000 passi × 32 campioni / frame (v1: 10 000 passi). †Valutati solo fino a questo checkpoint. "a/b": episodi tenuti su registrati. Tutti i dati sono sintetici.</div>
+
+<h3>4.1 Learning rate</h3>
+<p>Fino alla v5 si è usato il picco di default di openpi (2,5e-5). Per la v6 tre bracci sugli stessi dati fino a 4000 passi (Tabella 3). 5e-4, la ricetta LoRA di Dexbotic per π0.5, rompe la policy: la loss salta a 0,067 al passo 950, quando il learning rate tocca il picco, e in circa 40 episodi su 52 il braccio finisce all'altezza della testa. Tra 1e-4 e 2,5e-5 le 52 scene non distinguono (il segno episodio per episodio dà p = 0,40); l'hold-out favorisce il default. 1e-4 è stato scelto a mano perché a 4000 passi prendeva di più e si avvicinava di più al tappo; da allora tutti i training usano 1e-4 (Figura 4).</p>
+<table>
+<thead><tr><th>passo 4000</th><th class="n">5e-4</th><th class="n">1e-4</th><th class="n">2,5e-5 (default)</th></tr></thead>
+<tbody>
+<tr><td>loss a 500 / 1000 / 2000 / 4000</td><td class="n">0,0136 / 0,0311 / 0,0104 / 0,0083</td><td class="n">0,0144 / 0,0093 / 0,0060 / 0,0038</td><td class="n">0,0204 / 0,0111 / 0,0061 / 0,0035</td></tr>
+<tr><td>errore hold-out (mrad)</td><td class="n">26,6</td><td class="n">19,0</td><td class="n">14,1</td></tr>
+<tr><td>prese su 52</td><td class="n">0</td><td class="n">6</td><td class="n">4</td></tr>
+<tr><td>distanza mediana dal tappo</td><td class="n">98-115 mm</td><td class="n">37,9 mm</td><td class="n">74,3 mm</td></tr>
+</tbody></table>
+<div class="caption">Tabella 3. Prova del learning rate della v6.</div>
+
+<h3>4.2 DAgger: dati da dove sbaglia la policy</h3>
+<p>Nella v7 il controllore scriptato subentra alla policy v6 dopo 4-30 s e finisce il compito; si registra solo la sua parte. Cosa fa dipende da cosa trova: provetta ancora nel foro (risale, riapre, riapproccia), provetta tenuta bene (prosegue), provetta già sul foro (allinea e inserisce). Si tiene un subentro se la provetta finisce nel foro senza nuovi contatti. In v8 il subentro avviene solo durante il trasporto: dopo un ritardo casuale di 0-12 s dal sollevamento, oppure quando la policy abbassa la provetta fuori dal foro marcato.</p>
+<table>
+<thead><tr><th>giro</th><th>policy</th><th>quando subentra</th><th class="n">registrati</th><th class="n">tenuti</th><th class="n">resa</th></tr></thead>
+<tbody>
+<tr><td>v7</td><td>v6 19 999, scene nominali</td><td>tempo casuale 4-30 s</td><td class="n">840</td><td class="n">503</td><td class="n">60 %</td></tr>
+<tr><td>v7r</td><td>v6 19 999, scene randomizzate</td><td>tempo casuale 4-30 s</td><td class="n">840</td><td class="n">488</td><td class="n">58 %</td></tr>
+<tr><td>v8</td><td>v7r 19 999, scene randomizzate</td><td>durante il trasporto</td><td class="n">3000</td><td class="n">532</td><td class="n">18 %</td></tr>
+</tbody></table>
+<div class="caption">Tabella 4. Raccolta DAgger. In v8 la resa è bassa soprattutto perché in molti episodi la policy non solleva mai la provetta (14 su 24 nella prova preliminare), e i casi in cui la tiene inclinata oltre 8° vengono scartati.</div>
+
+<h2>5 Risultati</h2>
+<h3>5.1 Loss di training</h3>
+<figure><img src="figures/fig_loss.png" alt="Loss di training per versione"></figure>
+<div class="caption">Figura 1. Loss di training (scala logaritmica). I punti sono le righe di log lette durante i training; i log completi dei container non sono stati conservati, tranne quello di v8 dal passo 12 000 (linea sottile). Le loss di versioni diverse non sono confrontabili in assoluto: v7r e v8 hanno dati randomizzati e rumore sullo stato, che alzano il minimo raggiungibile.</div>
+<p>La loss scende in modo regolare in tutti i training stabili; solo 5e-4 mostra un picco al raggiungimento del learning rate massimo. La loss però non predice il comportamento in closed loop: tra 16 000 e 19 999 la loss di v6 scende ancora, mentre le prese passano da 34 a 20; in v5 e v6 il passo 8000 ha una loss più bassa del 4000 e non prende nulla.</p>
+
+<h3>5.2 Valutazione closed loop per checkpoint</h3>
+<figure><img src="figures/fig_closed_loop.png" alt="Metriche closed loop per checkpoint"></figure>
+<div class="caption">Figura 2. Metriche sulle 52 scene per checkpoint. L'errore su hold-out è disponibile dalla v6. </div>
+<table>
+<thead><tr><th>passo 19 999, 52 scene</th><th class="n">v5</th><th class="n">v6</th><th class="n">v7r</th><th class="n">v8</th></tr></thead>
+<tbody>
+<tr><td>successo</td><td class="n">0</td><td class="n">1</td><td class="n">0</td><td class="n">0</td></tr>
+<tr><td>nel foro</td><td class="n">0</td><td class="n">3</td><td class="n">2</td><td class="n">0</td></tr>
+<tr><td>prese</td><td class="n">26</td><td class="n">20</td><td class="n">26</td><td class="n">19</td></tr>
+<tr><td>distanza mediana dal tappo</td><td class="n">6,1 mm</td><td class="n">9,9 mm</td><td class="n">7,6 mm</td><td class="n">12,3 mm</td></tr>
+<tr><td>entro 10 mm dal tappo</td><td class="n">34</td><td class="n">27</td><td class="n">29</td><td class="n">19</td></tr>
+<tr><td>senza contatti</td><td class="n">12</td><td class="n">5</td><td class="n">7</td><td class="n">4</td></tr>
+<tr><td>errore hold-out (mrad)</td><td class="n">–</td><td class="n">7,65</td><td class="n">11,91</td><td class="n">12,09</td></tr>
+</tbody></table>
+<div class="caption">Tabella 5. Ultimo checkpoint di ogni versione.</div>
+<p>Le curve non sono monotone: in v5 e v6 il passo 8000 non prende nulla tra due checkpoint che prendono, e una seconda valutazione dello stesso checkpoint v5 a 4000 ha dato 7 prese invece di 4 (la policy campiona). Con 52 scene, differenze di qualche unità non sono significative: 3 nel foro contro 0 (v6 contro v5 a 19 999) dà p = 0,24 (Fisher).</p>
+
+<h3>5.3 v6 al passo 19 999 su 208 scene</h3>
+<p>Su 208 scene (le 52 più 156 dei seed 3000-3003): 3 successi (1,4 %, IC 95 % 0,3-4,2 %), 7 nel foro (3,4 %), 92 prese (44 %). Dei 116 episodi senza presa, 111 arrivano entro 30 mm dal tappo e 107 toccano un'altra provetta: la mano arriva, ma non chiude sulla provetta giusta. Delle 92 prese, 26 finiscono fuori dal tavolo, 7 nel foro giusto, 8 in un altro foro (7 nel foro accanto, a 18-28 mm). Valutare con il rack quasi vuoto o con un nuovo chunk ogni 4 azioni invece di 8 peggiora (8 prese invece di 20 in entrambi i casi).</p>
+
+<h3>5.4 Analisi per fasi</h3>
+<figure><img src="figures/fig_phases.png" alt="Fasi raggiunte al passo 19999"></figure>
+<div class="caption">Figura 3. Episodi che raggiungono ciascuna fase all'ultimo checkpoint (52 scene).</div>
+<table>
+<thead><tr><th>versione@passo</th><th class="n">trova</th><th class="n">presa</th><th class="n">sollevata</th><th class="n">portata</th><th class="n">inserita</th><th class="n">successo</th><th class="n">cadute</th><th class="n">rovesciate</th><th class="n">altrove</th></tr></thead>
+<tbody id="phasetable">
+<tr><td>v6@12000</td><td class="n">17</td><td class="n">14</td><td class="n">12</td><td class="n">1</td><td class="n">0</td><td class="n">0</td><td class="n">2</td><td class="n">5</td><td class="n">6</td></tr>
+<tr><td>v6@16000</td><td class="n">35</td><td class="n">34</td><td class="n">29</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">5</td><td class="n">8</td><td class="n">21</td></tr>
+<tr><td>v6@19999</td><td class="n">27</td><td class="n">20</td><td class="n">14</td><td class="n">3</td><td class="n">3</td><td class="n">1</td><td class="n">9</td><td class="n">5</td><td class="n">3</td></tr>
+<tr><td>v7r@16000</td><td class="n">19</td><td class="n">14</td><td class="n">14</td><td class="n">1</td><td class="n">1</td><td class="n">0</td><td class="n">2</td><td class="n">5</td><td class="n">6</td></tr>
+<tr><td>v7r@19999</td><td class="n">29</td><td class="n">26</td><td class="n">20</td><td class="n">3</td><td class="n">2</td><td class="n">0</td><td class="n">4</td><td class="n">9</td><td class="n">10</td></tr>
+<tr><td>v8@8000</td><td class="n">6</td><td class="n">2</td><td class="n">2</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">1</td><td class="n">1</td></tr>
+<tr><td>v8@12000</td><td class="n">3</td><td class="n">2</td><td class="n">1</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">2</td></tr>
+<tr><td>v8@16000</td><td class="n">15</td><td class="n">8</td><td class="n">7</td><td class="n">2</td><td class="n">1</td><td class="n">0</td><td class="n">1</td><td class="n">1</td><td class="n">4</td></tr>
+<tr><td>v8@19999</td><td class="n">19</td><td class="n">19</td><td class="n">16</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n">3</td><td class="n">6</td><td class="n">10</td></tr>
+</tbody></table>
+<div class="caption">Tabella 6. Fasi per checkpoint (52 scene). Cadute: provetta a più di 1 m dal foro (fuori dal tavolo); rovesciate: inclinazione finale &gt; 30°; altrove: posata in piedi ma lontana dal foro.</div>
+<p>Il crollo è tra <i>sollevata</i> e <i>portata</i>: dei 14-29 episodi che sollevano la provetta, al più 3 la portano sul foro giusto. Nelle 31 provette tenute in piedi da v6@16000 e v7r@19999, la policy si ferma sul foro marcato 2 volte, a un foro di distanza 14 volte, a due fori 5 volte, torna al foro di partenza 2 volte, fuori dal rack 7 volte; gli errori vanno in ogni direzione. Non è un problema di centratura di qualche millimetro: la policy non individua con certezza quale foro è marcato, e una volta posata la provetta non si corregge.</p>
+<p><b>v8.</b> Le 532 dimostrazioni di correzione durante il trasporto non hanno spostato questa fase: al passo 19 999 v8 solleva 16 provette e non ne porta nessuna sul foro giusto; 3 finiscono inserite in un altro foro, e la distanza mediana dal foro delle provette prese è 41 mm, circa due passi del rack. Prende anche meno di v7r (19 contro 26) e tocca di più le vicine (4 episodi puliti contro 7). Va letto con cautela: v8 ha fatto 1,15 epoche, e la sua curva a 16 000-19 999 sale ancora (prese da 8 a 19).</p>
+
+<h3>5.5 Sim2sim: Isaac Sim</h3>
+<table>
+<thead><tr><th>13 scene, seed 1000</th><th class="n">v6 MuJoCo</th><th class="n">v6 Isaac</th><th class="n">v6 Isaac, immagini MuJoCo</th><th class="n">v7r MuJoCo</th><th class="n">v7r Isaac*</th></tr></thead>
+<tbody>
+<tr><td>prese</td><td class="n">3</td><td class="n">1</td><td class="n">1</td><td class="n">7</td><td class="n">0</td></tr>
+<tr><td>distanza mediana dal tappo</td><td class="n">7,5 mm</td><td class="n">23 mm</td><td class="n">8,6 mm</td><td class="n">6,8 mm</td><td class="n">27,1 mm</td></tr>
+<tr><td>entro 10 mm</td><td class="n">8</td><td class="n">3</td><td class="n">7</td><td class="n"></td><td class="n">3</td></tr>
+<tr><td>nel foro</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td class="n"></td><td class="n">0</td></tr>
+</tbody></table>
+<div class="caption">Tabella 7. Stessa policy, stesse scene, due simulatori. *12 episodi: uno non è partito.</div>
+<p>Con le immagini di MuJoCo dello stato di Isaac la mano torna vicina al tappo come in MuJoCo: l'avvicinamento si perde per le immagini (14-18 livelli di grigio su 255 di differenza media, soprattutto ombre). Le prese restano rare per la fisica: anche le dimostrazioni scriptate, riprodotte in Isaac, si fermano sulla griglia superiore del rack (0 su 12 nel foro contro 10 su 12 in MuJoCo), perché i contatti rigidi di PhysX non lasciano scendere una provetta da 13 mm in un foro da 14. La randomizzazione della v7r (contatti più rigidi, luci e ombre) non ha chiuso questo divario.</p>
+
+<h2>6 Discussione</h2>
+<ol>
+<li><b>Ciò che ha funzionato</b>: azioni in posizione (v4: la mano finalmente scende al rack), bersaglio osservabile (v5: trova il tappo giusto), learning rate 1e-4 (presa più rapida), spinte con la provetta in mano (v6: primi inserimenti). Il tatto viene usato: azzerandolo, v5 a 16 000 prende 14 provette invece di 21 e tocca di più le vicine.</li>
+<li><b>Il collo di bottiglia è il trasporto verso il foro marcato</b>, non la presa. Le metriche aggregate (prese, distanza dal tappo) migliorano tra versioni, ma la fase <i>portata</i> resta a 0-3 su 52, e i dati DAgger mirati al trasporto (v8) non l'hanno alzata a 20 000 passi.</li>
+<li><b>Loss e hold-out non bastano per scegliere un checkpoint</b>: la loss scende sempre, l'hold-out segue i rollout solo in modo approssimativo (v7r ha un hold-out peggiore di v6, ma prende di più). Le decisioni vanno prese sui rollout, con un test per coppie di scene, oppure su più scene.</li>
+<li><b>Scala dei dati</b>: 640 000 campioni visti in 20 000 passi, contro circa 7,7 milioni per <code>pi05_libero</code>; π0 usa 100 e più ore di dati per compiti complessi, noi 10 ore (v8). Con dataset più grandi, a parità di passi ogni episodio si vede meno: v8 fa 1,15 epoche contro 4,3 della v6, il che spiega almeno in parte perché resta dietro v7r a ogni checkpoint.</li>
+<li><b>DAgger</b>: rende bene quando la policy arriva nello stato da correggere (58-60 % nei giri v7/v7r), poco quando lo stato è raro (18 % in v8, dove la policy deve prima sollevare la provetta).</li>
+</ol>
+
+<h2>7 Limiti</h2>
+<ul>
+<li>Solo simulazione e solo dati sintetici; la fisica di contatto (MuJoCo morbida, PhysX rigida) cambia l'esito dell'inserimento. Nessuna validazione sul robot reale.</li>
+<li>52 scene per checkpoint: intervalli di confidenza ampi; un solo training per configurazione (nessun seed ripetuto).</li>
+<li>Le versioni cambiano più cose insieme (dati e learning rate tra v5 e v6, dati e randomizzazione in v7r); i confronti sono indicativi, non ablazioni.</li>
+<li>L'hold-out è fatto di dimostrazioni v6 nominali: per v7r e v8, addestrate su dati randomizzati, non è neutro.</li>
+<li>I log completi della loss non sono stati conservati per i training fino a v7r (Figura 1); di v8 è stato salvato dal passo 12 000; dai prossimi training si salverà per intero.</li>
+</ul>
+
+<h2>8 Prossimi passi</h2>
+<p><b>Training più lungo da un checkpoint.</b> Si può riprendere dal checkpoint v8 al passo 19 999: contiene anche lo stato dell'ottimizzatore, e <code>h2d_openpi.py train --resume --steps N</code> continua nella stessa cartella. Il learning rate è funzione del passo (Figura 4). Con la schedule attuale (decay su 30 000) si riparte da 3,4e-5, si scende a 1e-5 al passo 30 000 e si resta lì: è una coda di affinamento. Con <code>--decay 50000</code> la curva diventa quella tratteggiata e il learning rate risale a circa 7e-5 al passo 20 000: un piccolo warm restart, che con questi dati può servire, visto che v8 ha fatto solo 1,15 epoche. Se il dataset cambia (per esempio v9 con un secondo giro di DAgger), conviene riusare le statistiche di normalizzazione di v8, altrimenti il modello ripreso vede input e output scalati in modo diverso.</p>
+<figure><img src="figures/fig_lr.png" alt="Schedule del learning rate"></figure>
+<div class="caption">Figura 4. Schedule del learning rate: warm-up di 1000 passi, poi coseno fino a un decimo del picco.</div>
+<ul>
+<li>Il criterio fissato prima del risultato era: se con v8 la fase <i>portata</i> sale ad almeno 6 su 52, secondo giro di DAgger; se resta intorno a 3, prima rendere il foro bersaglio più facile da individuare. È a 0: la priorità è l'osservabilità del bersaglio (per esempio ritaglio ad alta risoluzione attorno al rack, coordinate del foro nello stato, o un marcatore più evidente), prima di raccogliere altri dati sul movimento.</li>
+<li>Per separare l'effetto dei dati da quello delle epoche: proseguire v8 fino a circa 40 000-50 000 passi con <code>--decay 50000</code> (2-3 epoche) e valutare di nuovo per fasi.</li>
+<li>Una versione più facile del compito (rack con meno provette, registrato apposta) come gradino misurabile per il confronto con GR00T e UnifoLM-VLA.</li>
+<li>Test finale sui seed 2000-2003, una volta sola, sul checkpoint scelto.</li>
+</ul>
+
+<h2>Riproducibilità</h2>
+<p class="small">Codice: <code>isaac/h2d_openpi.py</code> (varianti, conversione, training, server), <code>isaac/record_pinch_demos.py</code>, <code>isaac/dagger_demos.py</code>, <code>isaac/domain_rand.py</code>, <code>isaac/eval_checkpoints.sh</code>, <code>isaac/phases.py</code>, <code>isaac/collect_v8.sh</code>. Dettagli e tabelle complete in <code>isaac/README.md</code>. Figure: <code>docs/report/make_figures.py</code> da <code>data.json</code> e <code>phases.json</code>. Checkpoint v4-v6 e dati grezzi v7r/v8 sul NAS di laboratorio (<code>Alessandro/checkpoint</code>, <code>Alessandro/h2d_data</code>).</p>
+
+<h2>Riferimenti</h2>
+<ol class="refs">
+<li>Physical Intelligence, <i>π0.5: a Vision-Language-Action Model with Open-World Generalization</i>, 2025; codice openpi.</li>
+<li>Khazatsky et al., <i>DROID: A Large-Scale In-The-Wild Robot Manipulation Dataset</i>, 2024.</li>
+<li>Hu et al., <i>LoRA: Low-Rank Adaptation of Large Language Models</i>, 2021.</li>
+<li>Laskey et al., <i>DART: Noise Injection for Robust Imitation Learning</i>, 2017.</li>
+<li>Ross, Gordon, Bagnell, <i>A Reduction of Imitation Learning and Structured Prediction to No-Regret Online Learning</i> (DAgger), 2011.</li>
+<li>Tobin et al., <i>Domain Randomization for Transferring Deep Neural Networks from Simulation to the Real World</i>, 2017.</li>
+</ol>
+</body>
+</html>

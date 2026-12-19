@@ -17,9 +17,11 @@ openpi's config table at start.
     # record_pinch_demos.py (position_actions), the client run with --actions position
     $D train --actions position --exp-name lora_v4 --steps 20000 --keep 4000
 
-The model is pi05_droid's (pi0.5, action horizon 15) with LoRA adapters on the PaliGemma
-2B backbone and the 300M action expert; the base weights are frozen, no EMA (openpi's LoRA
-examples). Data in DROID's format, as the base checkpoint knows it (rack_task.py).
+The model is pi0.5 with LoRA adapters on the PaliGemma 2B backbone and the 300M action expert;
+the base weights are frozen, no EMA (openpi's LoRA examples). Weights: pi05_droid for the velocity
+variant (v1-v3, horizon 15), pi05_base for every position variant (v4 on, horizon 16). DROID is
+only the data format (camera names, 7 joints and a gripper, openpi's DroidInputs / DroidOutputs),
+the one openpi's own DROID fine-tune from pi05_base uses (rack_task.py).
 """
 
 from __future__ import annotations
