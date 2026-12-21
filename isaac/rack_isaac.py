@@ -9,7 +9,9 @@ and takes from it everything that defines the episode, then builds the same in a
 - fingertip / cap friction and the hand's kp from the spec; the spec's torsional friction (a
   MuJoCo coefficient, m) becomes a PhysX torsional patch radius, TORSION_RATIO of it: the pair
   the README's sensitivity runs put side by side (0.02 m and 5 mm), not a measured equivalence;
-- the scene camera and the wrist camera with MuJoCo's pose, field of view, clipping and size.
+- the scene camera and the wrist camera with MuJoCo's pose, field of view, clipping and size;
+- v9 (spec "labels"): the printed labels around the rack, textured quads with the PNGs MuJoCo
+  uses, and the rack's close-up camera (rack_task.RACK_VIEW), at the MuJoCo camera's pose.
 
 Physics runs in Isaac only. After every control period the robot's joints and the tubes' poses
 are copied into the twin's `MjData` (never stepped), so that what reads the state does it with
@@ -171,6 +173,8 @@ class IsaacScene(MujocoScene):
             kind = int(m.geom_type[g])
             if body not in ("world", "table", "target") or kind not in (int(mujoco.mjtGeom.mjGEOM_BOX), int(mujoco.mjtGeom.mjGEOM_CYLINDER)):
                 continue
+            if m.geom(g).name.startswith("rack_label_"):  # textured: _labels()
+                continue
             name = m.geom(g).name or f"{body}_{g}"
             size, pos = m.geom_size[g], d.geom_xpos[g]
             if kind == int(mujoco.mjtGeom.mjGEOM_BOX):
@@ -189,6 +193,8 @@ class IsaacScene(MujocoScene):
             lab.bind(prim.GetPrim(), lab.material(f"fixed_{name}", m.geom_rgba[g], "fixed",
                                                   friction=float(m.geom_friction[g][0]) if collide else None))
 
+        if spec.get("labels"):
+            self._labels(m, d)
         objects = L.as_dict(built["placed"])
         for obj in objects:  # the colours of this episode (caps), as set on the model
             for p in obj["primitives"]:
@@ -233,6 +239,12 @@ class IsaacScene(MujocoScene):
         self.cam_scene = self._camera("scene", T.WIDTH, T.HEIGHT, fovy, near, far)
         self.cam_wrist = self._camera("wrist", T.WIDTH, T.HEIGHT, fovy, near, far)
         self._aim(self.cam_scene[0], self.scene_cam)
+        self.cam_rack = None
+        if spec.get("labels"):  # rack_task.Scene._aim_rack_cam: the eye and the target of MuJoCo's rack_cam
+            size = T.RACK_VIEW["size"]
+            self.cam_rack = self._camera("rack", size, size, T.RACK_VIEW["fovy"], near, far)
+            self.cam_rack[0].Set(Gf.Matrix4d().SetLookAt(Gf.Vec3d(*map(float, self.rack_eye)), Gf.Vec3d(*map(float, self.rack_target)),
+                                                         Gf.Vec3d(0, 0, 1)).GetInverse())
         self.cam_wide = None
         if self.WIDE:
             h, w = T.OVERVIEW["size"]
@@ -386,6 +398,49 @@ class IsaacScene(MujocoScene):
             out[mask] = faces[key][row, col]
         return out
 
+    def _labels(self, m, d) -> None:
+        """Each rack_label_* box of the MuJoCo model as a quad at its top face, textured with the same
+        PNG (grasp_mujoco.LABEL_DIR; MuJoCo shows the image's top along the box's +y)."""
+        stage = self.stage
+        UsdGeom.Xform.Define(stage, "/World/Labels")
+        looks = {}
+        for g in range(m.ngeom):
+            name = m.geom(g).name
+            if not name.startswith("rack_label_"):
+                continue
+            text = m.material(m.geom_matid[g]).name.removeprefix("label_")
+            if text not in looks:
+                mat = UsdShade.Material.Define(stage, f"/World/Looks/label_{text}")
+                reader = UsdShade.Shader.Define(stage, f"/World/Looks/label_{text}/st")
+                reader.CreateIdAttr("UsdPrimvarReader_float2")
+                reader.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
+                tex = UsdShade.Shader.Define(stage, f"/World/Looks/label_{text}/texture")
+                tex.CreateIdAttr("UsdUVTexture")
+                tex.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(str(G.LABEL_DIR / f"{text}.png"))
+                tex.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+                tex.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
+                tex.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+                shader = UsdShade.Shader.Define(stage, f"/World/Looks/label_{text}/Shader")
+                shader.CreateIdAttr("UsdPreviewSurface")
+                shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(tex.ConnectableAPI(), "rgb")
+                shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(0.9)
+                shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+                shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)
+                mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
+                looks[text] = mat
+            sx, sy, sz = (float(v) for v in m.geom_size[g])
+            rot, pos = d.geom_xmat[g].reshape(3, 3), d.geom_xpos[g]
+            corners = [pos + rot @ np.array([x, y, sz]) for x, y in ((-sx, -sy), (sx, -sy), (sx, sy), (-sx, sy))]
+            quad = UsdGeom.Mesh.Define(stage, f"/World/Labels/{name}")
+            quad.CreatePointsAttr([Gf.Vec3f(*map(float, c)) for c in corners])
+            quad.CreateFaceVertexCountsAttr([4])
+            quad.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+            quad.CreateNormalsAttr([Gf.Vec3f(0, 0, 1)] * 4)
+            quad.SetNormalsInterpolation(UsdGeom.Tokens.vertex)
+            st = UsdGeom.PrimvarsAPI(quad).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex)
+            st.Set([Gf.Vec2f(0, 0), Gf.Vec2f(1, 0), Gf.Vec2f(1, 1), Gf.Vec2f(0, 1)])
+            UsdShade.MaterialBindingAPI.Apply(quad.GetPrim()).Bind(looks[text])
+
     # ------------------------------------------------------------------ cameras
     def _camera(self, name: str, width: int, height: int, fovy: float, near: float, far: float):
         cam = UsdGeom.Camera.Define(self.stage, f"/World/Camera_{name}")
@@ -429,6 +484,13 @@ class IsaacScene(MujocoScene):
                             "touch": self.touch(), "arm": np.array([q[n] for n in self.config["arm"]], np.float32),
                             "tube": self.d.qpos[self.obj_q:self.obj_q + 7].astype(np.float32)})
         return (scene, wrist) if self.IMAGES == "isaac" else (mj_scene, mj_wrist)
+
+    def rack_view(self) -> np.ndarray | None:
+        """v9's third image: Isaac's render of the rack camera, made in views() with the other two."""
+        if self.cam_rack is None or self.IMAGES == "mujoco":
+            return MujocoScene.rack_view(self)
+        size = T.RACK_VIEW["size"]
+        return self._image(self.cam_rack[1], size, size)
 
     def overview(self) -> np.ndarray:
         h, w = T.OVERVIEW["size"]

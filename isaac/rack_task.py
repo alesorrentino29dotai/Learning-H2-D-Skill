@@ -194,6 +194,7 @@ class Scene:
         y = np.cross(z, x)
         quat = np.zeros(4)
         mujoco.mju_mat2Quat(quat, np.column_stack([x, y, z]).flatten())
+        self.rack_eye, self.rack_target = eye, target  # rack_isaac.py puts its own camera there
         cam = m.camera("rack_cam").id
         m.cam_pos[cam], m.cam_quat[cam], m.cam_fovy[cam] = eye, quat, RACK_VIEW["fovy"]
         mujoco.mj_forward(m, self.d)

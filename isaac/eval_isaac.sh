@@ -4,6 +4,7 @@
 #   isaac/eval_isaac.sh replay /work/demos_v6 [pi05_isaac.py arguments]
 #   isaac/eval_isaac.sh policy lora_v6_lr1e-4 19999 [pi05_isaac.py arguments, e.g. --images mujoco --seed 1001]
 #   ACTIONS=tactile_v7r isaac/eval_isaac.sh policy lora_v7r 19999 [...]
+#   ACTIONS=tactile_v9 isaac/eval_isaac.sh policy lora_v9 29999 [...]      (rack labels and the rack's close-up)
 # Everything in containers of its own, removed at the end: the server `h2d_serve_isaac` on port 8001
 # (never `h2d_serve`, another evaluation's), the client `h2d_isaac_<tag>`. It does not start while
 # `h2d_lora` (a training) runs. The server takes XLA_FRACTION of the GPU's memory (default 0.35,
@@ -36,6 +37,7 @@ case $MODE in
     EXP=$1; STEP=$2; shift 2; TAG=${TAG:-${EXP}_$STEP}; OUT=${OUT:-/work${BASE#"$WORK"}/out/$TAG}
     case $ACTIONS in
       tactile|tactile_v6|tactile_v7|tactile_v7r|tactile_v8) CLIENT="--actions position --tactile ${TACTILE:-on} --colors" ;;
+      tactile_v9) CLIENT="--actions position --tactile ${TACTILE:-on} --colors --labels" ;;
       position) CLIENT="--actions position" ;;
       *) CLIENT="--actions velocity" ;;
     esac

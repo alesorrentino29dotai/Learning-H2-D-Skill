@@ -59,6 +59,7 @@ def parse() -> argparse.Namespace:
     parser.add_argument("--open-loop", type=int, default=8)
     parser.add_argument("--colors", action="store_true")
     parser.add_argument("--sparse", action="store_true")
+    parser.add_argument("--labels", action="store_true", help="with --colors: the hole named by the rack's labels (v9)")
     parser.add_argument("--overview", action="store_true")
     parser.add_argument("--tactile", choices=["none", "on", "off"], default="none")
     parser.add_argument("--images", choices=["isaac", "mujoco"], default="isaac", help="the renderer whose images the policy gets")
@@ -77,7 +78,7 @@ def episodes(args) -> list[dict]:
         return [{"index": r["index"], "spec": r["spec"], "demo": str(args.replay / f"episode_{r['index']:04d}.npz")}
                 for r in recorded if r.get("kept")][:args.episodes]
     rng = np.random.default_rng(args.seed)
-    return [{"index": i, "spec": T.sample_spec(rng, args.colors) | ({"sparse": True} if args.sparse else {})}
+    return [{"index": i, "spec": T.sample_spec(rng, args.colors, labels=args.labels) | ({"sparse": True} if args.sparse else {})}
             for i in range(args.episodes)]
 
 
