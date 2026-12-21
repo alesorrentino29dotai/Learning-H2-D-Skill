@@ -31,7 +31,8 @@ TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use t
 SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
 if [ -n "${ON_SERVER:-}" ]; then
   remote() { (cd ~ && bash -c "$1"); }
-  PY="docker run --rm --gpus all --network host -v $HOME/h2d/isaac_work:/work -w /work/repo/isaac -e PYTHONPATH=/work/repo/isaac:/work/repo/src h2d_client python"
+  R=${REPO:-repo}  # the checkout under ~/h2d/isaac_work the clients run from: the one this script is in
+  PY="docker run --rm --gpus all --network host -v $HOME/h2d/isaac_work:/work -w /work/$R/isaac -e PYTHONPATH=/work/$R/isaac:/work/$R/src h2d_client python"
 else
   remote() { ssh rbsn-ws "$1"; }
   PY="uv run --extra pi --extra robotskills python"

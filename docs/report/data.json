@@ -1,5 +1,5 @@
 {
- "_note": "Synthetic data only (MuJoCo simulation, scripted demonstrations). Closed-loop numbers: 52 scenes, spec seeds 1000-1003, touch on. Hold-out: 30 v6 demonstrations never trained on, arm error of the 8 executed actions (holding still: 41.51 mrad). Loss points are the training log lines that were read during the runs; the containers' full logs were not kept, except v8 from step 12000 (loss_v8_from12000.txt).",
+ "_note": "Synthetic data only (MuJoCo simulation, scripted demonstrations). Closed-loop numbers: 52 scenes, spec seeds 1000-1003, touch on. Hold-out: 30 v6 demonstrations never trained on, arm error of the 8 executed actions (holding still: 41.51 mrad). Loss points are the training log lines that were read during the runs; the containers' full logs were not kept, except v8 from step 12000 (loss_v8_from12000.txt). v9: hold-out = 30 v9 demonstrations (its own data, rack labels), not comparable with the v6 hold-out of v6-v8; v9@14000 was evaluated from a copy of that checkpoint, the training paused at step ~15900 and resumed from 14000. Full v9 loss log: loss_v9.txt. test_set: seeds never used to choose a checkpoint, each run once.",
  "loss_sparse": {
   "v5 (lr 2.5e-5)": [
    [
@@ -490,6 +490,56 @@
     12.75,
     12.09
    ]
+  },
+  "v9 (lr 1e-4, 30k)": {
+   "step": [
+    10000,
+    14000,
+    20000,
+    29999
+   ],
+   "picked": [
+    28,
+    32,
+    37,
+    51
+   ],
+   "in_hole": [
+    1,
+    3,
+    6,
+    17
+   ],
+   "success": [
+    1,
+    0,
+    1,
+    6
+   ],
+   "cap_mm": [
+    9.7,
+    8.9,
+    5.6,
+    3.6
+   ],
+   "within_10mm": [
+    29,
+    31,
+    37,
+    50
+   ],
+   "clean": [
+    4,
+    5,
+    9,
+    17
+   ],
+   "holdout_mrad": [
+    11.84,
+    10.88,
+    10.11,
+    8.89
+   ]
   }
  },
  "lr_probe_4000": {
@@ -507,6 +557,28 @@
    "picked": 4,
    "cap_mm": 74.3,
    "holdout_mrad": 14.08
+  }
+ },
+ "test_set": {
+  "v9 (lr 1e-4, 30k)@29999": {
+   "seeds": "2000-2003",
+   "episodes": 152,
+   "success": 21,
+   "in_hole": 43,
+   "picked": 140,
+   "clean": 50,
+   "cap_mm": 3.4,
+   "other_hole": 4
+  },
+  "v6 (lr 1e-4)@19999": {
+   "seeds": "3000-3003",
+   "episodes": 156,
+   "success": 2,
+   "in_hole": 4,
+   "picked": 72,
+   "clean": 18,
+   "cap_mm": 9.5,
+   "other_hole": 7
   }
  }
 }
