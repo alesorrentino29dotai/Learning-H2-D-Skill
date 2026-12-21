@@ -580,5 +580,41 @@
    "cap_mm": 9.5,
    "other_hole": 7
   }
+ },
+ "isaac_v9": {
+  "_note": "v9 step 29999, 13 scenes of seed 1000, phases.py; mujoco = s0 of the 52-scene evaluation",
+  "mujoco": {
+   "find": 11,
+   "pick": 13,
+   "lift": 11,
+   "carry": 5,
+   "insert": 4,
+   "success": 1,
+   "clean": 5,
+   "cap_mm_median": 5.0,
+   "hole_mm_median": 4.46
+  },
+  "isaac": {
+   "find": 12,
+   "pick": 8,
+   "lift": 7,
+   "carry": 2,
+   "insert": 0,
+   "success": 0,
+   "clean": 2,
+   "cap_mm_median": 2.3,
+   "hole_mm_median": 53.68
+  },
+  "isaac_mujoco_images": {
+   "find": 12,
+   "pick": 7,
+   "lift": 7,
+   "carry": 2,
+   "insert": 1,
+   "success": 1,
+   "clean": 4,
+   "cap_mm_median": 3.2,
+   "hole_mm_median": 12.38
+  }
  }
 }
