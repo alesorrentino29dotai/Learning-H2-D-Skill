@@ -11,7 +11,7 @@ thumb and index as the gripper), and the same as positions (`position_actions`: 
 joint targets at the end of the frame, absolute, + the gripper), and the touch before the
 frame (`tactile`, rack_task.Scene.touch). Kept as training data only if the tube ends in its hole
 and nothing else was touched (`kept`). Writes `episode_<n>.npz` (images uint8, state,
-actions, prompt) and `episodes.jsonl` (spec and result of every episode, kept or not).
+actions, prompt, and `qpos`, MuJoCo's whole state at each frame) and `episodes.jsonl` (spec and result of every episode, kept or not).
 `--push`: perturbed demonstrations (PUSH_*, below). `demonstrate` is the recording loop itself,
 also used by dagger_demos.py, where the controller takes over from a policy.
 Synthetic data only.
@@ -81,28 +81,31 @@ class Pusher:
 
 
 def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.0, pusher: Pusher | None = None,
-                until: float = T.MAX_TIME, on_frame=None) -> tuple[dict, int]:
+                until: float = T.MAX_TIME, on_frame=None, images: bool = True) -> tuple[dict, int]:
     """Runs the controller on the scene until it finishes (or `until`, scene time) and returns
     what a policy would have seen and should have done, per policy frame, and the number of
     whole frames. `closure`: the gripper position before the first frame. `on_frame`: called
-    at every policy frame (to film it); if it returns true the demonstration stops there."""
+    at every policy frame (to film it); if it returns true the demonstration stops there.
+    `images` False: nothing is rendered (render_isaac.py makes the images from `qpos`)."""
     cfg = scene.config
     q = scene.robot.observe().q
     target = np.array([q[n] for n in cfg["arm"]])  # executed arm target at the end of the last frame
     offset = np.zeros(len(cfg["arm"])) if pusher is None else pusher.offset
-    frames = {"exterior_image_1_left": [], "wrist_image_left": [], "joint_position": [], "gripper_position": [], "actions": [],
-              "position_actions": [], "tactile": []}
+    frames = {"joint_position": [], "gripper_position": [], "actions": [], "position_actions": [], "tactile": []}
     tick = 0
     while not controller.finished and scene.d.time < until:
         obs = scene.robot.observe()
         if tick % T.TICKS == 0:
-            ext, wrist = scene.views(obs.q)
             joints, grip = scene.state(obs.q, closure)
-            for k, v in zip(("exterior_image_1_left", "wrist_image_left", "joint_position", "gripper_position", "tactile"),
-                            (ext, wrist, joints, grip, scene.touch())):
+            for k, v in zip(("joint_position", "gripper_position", "tactile"), (joints, grip, scene.touch())):
                 frames[k].append(v)
-            if (rack := scene.rack_view()) is not None:  # v9: the rack close up
-                frames.setdefault("exterior_image_2_left", []).append(rack)
+            if images:
+                ext, wrist = scene.views(obs.q)
+                frames.setdefault("exterior_image_1_left", []).append(ext)
+                frames.setdefault("wrist_image_left", []).append(wrist)
+                if (rack := scene.rack_view()) is not None:  # v9: the rack close up
+                    frames.setdefault("exterior_image_2_left", []).append(rack)
+            frames.setdefault("qpos", []).append(scene.d.qpos.copy())  # the whole state: render_isaac.py shows it again
             if on_frame is not None and on_frame(scene):
                 break
             if pusher is not None:
@@ -121,13 +124,14 @@ def demonstrate(scene: T.Scene, controller: GraspController, closure: float = 0.
     return frames, len(frames["actions"])
 
 
-def record(spec: dict, out: Path | None, index: int, push: bool = False, late: bool = False, grasp: bool = False) -> dict:
+def record(spec: dict, out: Path | None, index: int, push: bool = False, late: bool = False, grasp: bool = False,
+           images: bool = True) -> dict:
     scene = T.Scene(spec)
     cfg = scene.config
     controller = GraspController(str(G.URDF), cfg, G.grasp_offset("rack"), place=scene.place,
                                  approach=G.RACK["approach"], lift=G.RACK["lift"], in_hole=True)
     pusher = Pusher(np.random.default_rng(spec["seed"] + 101), len(cfg["arm"]), late, grasp) if push else None
-    frames, n = demonstrate(scene, controller, pusher=pusher)
+    frames, n = demonstrate(scene, controller, pusher=pusher, images=images)
     result = {"index": index, "spec": spec, "prompt": T.prompt(spec), "phase": controller.phase, "frames": n,
               "pushes": pusher.pushed if pusher else 0, "attempts": controller.attempt, **scene.result()}
     result["kept"] = bool(controller.phase == "done" and result["in_hole"] and not result["touched_others"])
@@ -139,9 +143,9 @@ def record(spec: dict, out: Path | None, index: int, push: bool = False, late: b
 
 
 def _job(args):
-    spec, out, index, push, late, grasp = args
+    spec, out, index, push, late, grasp, images = args
     try:
-        return record(spec, out, index, push, late, grasp)
+        return record(spec, out, index, push, late, grasp, images)
     except Exception as e:  # noqa: BLE001 - one bad episode must not stop the others
         return {"index": index, "spec": spec, "kept": False, "error": repr(e)[:300]}
 
@@ -159,10 +163,18 @@ def main() -> None:
     parser.add_argument("--rand", action="store_true", help="domain randomization (domain_rand.py, v7r)")
     parser.add_argument("--labels", action="store_true", help="with --colors: the hole named by the rack's labels, "
                         "no frame, and the rack's close-up image (v9)")
+    parser.add_argument("--overlay", action="store_true", help="with --labels: the hole marked by the software's ring "
+                        "on the scene and rack images, not named (v10, hole_marker.py)")
+    parser.add_argument("--round", action="store_true", help="the tubes end in a half sphere, as a Vacutainer does, not flat (labware.tube)")
+    parser.add_argument("--rigid", action="store_true", help="stiff tube / rack contacts (v11, domain_rand.RACK_TIMECONST_RIGID)")
+    parser.add_argument("--visual", action="store_true", help="the cameras' poses, the table's height and the scene's look "
+                        "drawn per episode (v11, visual_rand.py)")
+    parser.add_argument("--no-images", action="store_true", help="record no images: render_isaac.py makes them from qpos")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    jobs = [(T.sample_spec(rng, args.colors, args.rand, args.labels), args.out, i, args.push, args.push_late, args.push_grasp)
+    jobs = [(T.sample_spec(rng, args.colors, args.rand, args.labels, args.overlay, args.visual, args.rigid)
+             | ({"round": True} if args.round else {}), args.out, i, args.push, args.push_late, args.push_grasp, not args.no_images)
             for i in range(args.episodes)]
     log_path = args.out / "episodes.jsonl"  # an interrupted run goes on: the logged episodes are not redone
     done = {json.loads(line)["index"] for line in log_path.open()} if log_path.exists() else set()

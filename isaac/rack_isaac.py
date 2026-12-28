@@ -51,7 +51,7 @@ import rack_task as T  # noqa: E402
 from isaacsim.core.experimental.objects import GroundPlane  # noqa: E402
 from isaacsim.core.experimental.prims import Articulation, RigidPrim  # noqa: E402
 from isaacsim.core.simulation_manager import SimulationManager  # noqa: E402
-from lab_usd import LabStage  # noqa: E402
+from lab_usd import LabStage, linear  # noqa: E402
 from PIL import Image  # noqa: E402
 from pxr import Gf, PhysicsSchemaTools, PhysxSchema, Sdf, UsdGeom, UsdLux, UsdPhysics, UsdShade  # noqa: E402
 
@@ -75,6 +75,11 @@ LOOK = os.environ.get("H2D_LOOK", "mujoco")
 # MuJoCo's render of that state (mean absolute difference 14 grey levels of 255 on both cameras).
 AMBIENT = float(os.environ.get("H2D_AMBIENT", 1.15))
 LIGHT = float(os.environ.get("H2D_LIGHT", 0.85))
+# Light levels of the "rtx" look with visual_rand's "look" (IsaacScene._room): the dome and the lamp at
+# a look's factor 1, before its exposure
+ROOM_LIGHT = float(os.environ.get("H2D_ROOM_LIGHT", 420.0))
+LAMP = float(os.environ.get("H2D_LAMP", 950.0))
+AUTO_EXPOSURE = 0.7  # the table top's brightest channel (display value) above which the exposure comes down in proportion
 
 
 def srgb_to_linear(rgb) -> tuple[float, ...]:
@@ -87,7 +92,7 @@ class FlatLab(LabStage):
     """lab_usd's objects with MuJoCo's flat look: every material a matte colour (the tube's body
     translucent with MuJoCo's alpha), no glass."""
 
-    def material(self, key, rgba, kind, friction=None):
+    def material(self, key, rgba, kind, friction=None, roughness=None):
         path = f"/World/Looks/{key}"
         if path in self.materials:
             return self.materials[path]
@@ -159,10 +164,13 @@ class IsaacScene(MujocoScene):
         stage_utils.add_reference_to_stage(usd_path=self.USD, path="/World/H2D")
         self.stage = stage = stage_utils.get_current_stage()
         flat = LOOK == "mujoco"
+        look = None if flat else spec.get("visual", {}).get("look")  # visual_rand's: the "rtx" look shows it
         lab = (FlatLab if flat else LabStage)(stage, L.PET_IOR)
         self.lab = lab
         if flat:
             self._mujoco_look(ground)
+        elif look:
+            self._room(look)
         else:
             lab.lights()
 
@@ -173,7 +181,7 @@ class IsaacScene(MujocoScene):
             kind = int(m.geom_type[g])
             if body not in ("world", "table", "target") or kind not in (int(mujoco.mjtGeom.mjGEOM_BOX), int(mujoco.mjtGeom.mjGEOM_CYLINDER)):
                 continue
-            if m.geom(g).name.startswith("rack_label_"):  # textured: _labels()
+            if m.geom(g).name.startswith("rack_label_") or m.geom_rgba[g][3] == 0.0:  # textured: _labels(); not shown
                 continue
             name = m.geom(g).name or f"{body}_{g}"
             size, pos = m.geom_size[g], d.geom_xpos[g]
@@ -190,8 +198,12 @@ class IsaacScene(MujocoScene):
             collide = bool(m.geom_contype[g] or m.geom_conaffinity[g])
             if collide:
                 UsdPhysics.CollisionAPI.Apply(prim.GetPrim())
-            lab.bind(prim.GetPrim(), lab.material(f"fixed_{name}", m.geom_rgba[g], "fixed",
-                                                  friction=float(m.geom_friction[g][0]) if collide else None))
+            friction = float(m.geom_friction[g][0]) if collide else None
+            if look and body == "table":
+                mat = lab.material(f"fixed_{name}", look["table"], "fixed", friction=friction, roughness=look["table_roughness"])
+            else:
+                mat = lab.material(f"fixed_{name}", m.geom_rgba[g], "fixed", friction=friction)
+            lab.bind(prim.GetPrim(), mat)
 
         if spec.get("labels"):
             self._labels(m, d)
@@ -236,13 +248,22 @@ class IsaacScene(MujocoScene):
 
         near, far = float(m.vis.map.znear * m.stat.extent), float(m.vis.map.zfar * m.stat.extent)
         fovy = float(m.vis.global_.fovy)
-        self.cam_scene = self._camera("scene", T.WIDTH, T.HEIGHT, fovy, near, far)
-        self.cam_wrist = self._camera("wrist", T.WIDTH, T.HEIGHT, fovy, near, far)
-        self._aim(self.cam_scene[0], self.scene_cam)
         self.cam_rack = None
-        if spec.get("labels"):  # rack_task.Scene._aim_rack_cam: the eye and the target of MuJoCo's rack_cam
+        if self.mounts:  # v12, the robot's own cameras: the head's in the scene camera's place, no rack close-up
+            (head_h, head_w), (wrist_h, wrist_w) = T.HEAD_CAMERA["size"], T.WRIST_CAMERA["size"]
+            self.cam_scene = self._camera("head", head_w, head_h, T.HEAD_CAMERA["fovy"], near, far)
+            self.cam_wrist = self._camera("wrist", wrist_w, wrist_h, T.WRIST_CAMERA["fovy"], near, far)
+            for prim in stage.Traverse():  # the head's shell: the camera looks out of a window it does not have
+                if prim.GetName() in T.HEAD_CAMERA["hidden"] and prim.IsA(UsdGeom.Imageable):
+                    UsdGeom.Imageable(prim).MakeInvisible()
+            self._place_robot_cameras()
+        else:
+            self.cam_scene = self._camera("scene", T.WIDTH, T.HEIGHT, fovy, near, far)
+            self.cam_wrist = self._camera("wrist", T.WIDTH, T.HEIGHT, fovy, near, far)
+            self._aim(self.cam_scene[0], self.scene_cam)
+        if not self.mounts and spec.get("labels"):  # rack_task.Scene._aim_rack_cam: the eye and the target of MuJoCo's rack_cam
             size = T.RACK_VIEW["size"]
-            self.cam_rack = self._camera("rack", size, size, T.RACK_VIEW["fovy"], near, far)
+            self.cam_rack = self._camera("rack", size, size, self.rack_fovy, near, far)
             self.cam_rack[0].Set(Gf.Matrix4d().SetLookAt(Gf.Vec3d(*map(float, self.rack_eye)), Gf.Vec3d(*map(float, self.rack_target)),
                                                          Gf.Vec3d(0, 0, 1)).GetInverse())
         self.cam_wide = None
@@ -359,6 +380,35 @@ class IsaacScene(MujocoScene):
             if not m.light_castshadow[i]:
                 UsdLux.ShadowAPI.Apply(light.GetPrim()).CreateShadowEnableAttr(False)
 
+    def _room(self, look: dict) -> None:
+        """visual_rand's "look" for the "rtx" look: a plain floor, the room's light as a dome of the
+        room's colour (it is also what the cameras see behind the bench), a lamp as a distant light
+        with its direction, strength and colour temperature; the camera's exposure scales both."""
+        stage = self.stage
+        UsdGeom.Imageable(stage.GetPrimAtPath("/World/GroundPlane")).MakeInvisible()
+        floor = UsdGeom.Mesh.Define(stage, "/World/Floor")
+        floor.CreatePointsAttr([(-10, -10, 0), (10, -10, 0), (10, 10, 0), (-10, 10, 0)])
+        floor.CreateFaceVertexCountsAttr([4])
+        floor.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        floor.CreateNormalsAttr([(0, 0, 1)] * 4)
+        LabStage.place(floor.GetPrim(), [0.0, 0.0, M.FLOOR_Z + 0.0005])
+        self.lab.bind(floor.GetPrim(), self.lab.material("floor", look["floor"], "fixed", roughness=0.8))
+        # a camera sets its exposure on what it sees: a light table top takes it down (at the levels
+        # that suit a wooden one, a white top is blown out and the labels on it are lost)
+        gain = 2.0 ** look["exposure"] * min(1.0, AUTO_EXPOSURE / max(look["table"]))
+        dome = UsdLux.DomeLight.Define(stage, "/World/Dome")
+        dome.CreateIntensityAttr(ROOM_LIGHT * look["room_light"] * gain)
+        dome.CreateColorAttr(Gf.Vec3f(*linear(look["room"])))
+        lamp = UsdLux.DistantLight.Define(stage, "/World/Lamp")
+        lamp.CreateIntensityAttr(LAMP * look["lamp"] * gain)
+        lamp.CreateAngleAttr(3.0)  # a lamp of some size: soft shadow edges
+        lamp.CreateEnableColorTemperatureAttr(True)
+        lamp.CreateColorTemperatureAttr(float(look["temperature"]))
+        az, el = math.radians(look["lamp_azimuth"]), math.radians(look["lamp_elevation"])
+        direction = Gf.Vec3d(-math.cos(el) * math.cos(az), -math.cos(el) * math.sin(az), -math.sin(el))  # the light's way
+        up = Gf.Vec3d(0, 0, 1) if abs(direction[2]) < 0.95 else Gf.Vec3d(1, 0, 0)
+        lamp.AddTransformOp().Set(Gf.Matrix4d().SetLookAt(Gf.Vec3d(0, 0, 0), direction, up).GetInverse())
+
     def _sky(self, width: int = 512, face: int = 256) -> np.ndarray:
         """MuJoCo's sky as a latitude-longitude image (row 0: straight up; columns: azimuth from
         -180 to 180 degrees about +z), from six MuJoCo renders with a 90 degree field of view."""
@@ -466,6 +516,23 @@ class IsaacScene(MujocoScene):
         eye = lookat - view.distance * forward
         op.Set(Gf.Matrix4d().SetLookAt(Gf.Vec3d(*eye.tolist()), Gf.Vec3d(*lookat.tolist()), Gf.Vec3d(0, 0, 1)).GetInverse())
 
+    def _place_robot_cameras(self) -> None:
+        """v12: the head and wrist cameras where the twin's bodies carry them (rack_task.robot_mounts)."""
+        for op, key in ((self.cam_scene[0], "head"), (self.cam_wrist[0], "wrist")):
+            eye, axes = T.camera_world(self.d, self.mounts[key])
+            pose = np.eye(4)  # a USD camera looks along its -z, y up; Gf's matrices are transposed
+            pose[:3, :3], pose[:3, 3] = axes @ np.diag([1.0, -1.0, -1.0]), eye
+            op.Set(Gf.Matrix4d(*pose.T.flatten().tolist()))
+
+    def _policy_images(self) -> tuple[np.ndarray, np.ndarray]:
+        """Isaac's two policy images: scene and wrist, or (v12) the head's crop and the wrist's."""
+        if not self.mounts:
+            return self._image(self.cam_scene[1], T.WIDTH, T.HEIGHT), self._image(self.cam_wrist[1], T.WIDTH, T.HEIGHT)
+        (head_h, head_w), (wrist_h, wrist_w) = T.HEAD_CAMERA["size"], T.WRIST_CAMERA["size"]
+        left, top, right, bottom = T.HEAD_CAMERA["crop"]
+        head = self._image(self.cam_scene[1], head_w, head_h)[top:bottom, left:right].copy()
+        return head, self._image(self.cam_wrist[1], wrist_w, wrist_h)
+
     @staticmethod
     def _image(annotator, width: int, height: int) -> np.ndarray:
         data = np.asarray(annotator.get_data())
@@ -477,20 +544,52 @@ class IsaacScene(MujocoScene):
 
     def views(self, q: dict) -> tuple[np.ndarray, np.ndarray]:
         mj_scene, mj_wrist = self.mujoco_views(q)  # also aims self.hand_cam
-        self._aim(self.cam_wrist[0], self.hand_cam)
+        if self.mounts:
+            self._place_robot_cameras()
+        else:
+            self._aim(self.cam_wrist[0], self.hand_cam)
         rep.orchestrator.step(rt_subframes=SUBFRAMES, pause_timeline=True, delta_time=0.0)
-        scene, wrist = self._image(self.cam_scene[1], T.WIDTH, T.HEIGHT), self._image(self.cam_wrist[1], T.WIDTH, T.HEIGHT)
+        scene, wrist = self.marked(*self._policy_images())  # v10, v13: the software's ring, as on MuJoCo's
         self.frames.append({"t": self.t, "isaac_scene": scene, "isaac_wrist": wrist, "mujoco_scene": mj_scene, "mujoco_wrist": mj_wrist,
                             "touch": self.touch(), "arm": np.array([q[n] for n in self.config["arm"]], np.float32),
                             "tube": self.d.qpos[self.obj_q:self.obj_q + 7].astype(np.float32)})
         return (scene, wrist) if self.IMAGES == "isaac" else (mj_scene, mj_wrist)
+
+    def show(self, qpos: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
+        """A recorded MuJoCo state (`qpos` of this episode's model) as RTX renders it: scene, wrist and,
+        with labels, rack image (v12, the robot's own cameras: the head's crop, the wrist's, None). No physics of Isaac's own: joints and tubes are put where MuJoCo had
+        them, as at the start of an episode (one physics step in between, or the renderer does not
+        show the state), and the twin is put in the same state (the wrist camera follows its hand)."""
+        d = self.d
+        d.qpos[:] = qpos
+        mujoco.mj_kinematics(self.m, d)
+        q = np.array([qpos[self.qadr[n]] if n in self.qadr else 0.0 for n in self.dofs])
+        poses = np.array([qpos[a:a + 7] for a in self.tube_q])
+        for again in (False, True):
+            self.articulation.set_dof_positions(q.reshape(1, -1))
+            self.articulation.set_dof_velocities(np.zeros((1, len(self.dofs))))
+            self.articulation.set_dof_position_targets(q.reshape(1, -1))
+            self.tubes.set_world_poses(positions=poses[:, :3], orientations=poses[:, 3:7])
+            self.tubes.set_velocities(linear_velocities=np.zeros((len(self.free), 3)), angular_velocities=np.zeros((len(self.free), 3)))
+            if not again:
+                SimulationManager.step()
+        if self.mounts:
+            self._place_robot_cameras()
+        else:
+            joints = self.twin_robot.observe().q
+            T.wrist_camera(self.hand_cam, self.kin.fk(joints)[self.config["site_link"]], np.array(self.config["site_point"]), self.wrist_shift)
+            self._aim(self.cam_wrist[0], self.hand_cam)
+        rep.orchestrator.step(rt_subframes=SUBFRAMES, pause_timeline=True, delta_time=0.0)
+        size = T.RACK_VIEW["size"]
+        return (*self._policy_images(), None if self.cam_rack is None else self._image(self.cam_rack[1], size, size))
 
     def rack_view(self) -> np.ndarray | None:
         """v9's third image: Isaac's render of the rack camera, made in views() with the other two."""
         if self.cam_rack is None or self.IMAGES == "mujoco":
             return MujocoScene.rack_view(self)
         size = T.RACK_VIEW["size"]
-        return self._image(self.cam_rack[1], size, size)
+        rack = self._image(self.cam_rack[1], size, size)
+        return rack if self.overlay is None else T.hole_marker.draw(rack, self.overlay["rack"], "rack")
 
     def overview(self) -> np.ndarray:
         h, w = T.OVERVIEW["size"]
@@ -567,3 +666,36 @@ class IsaacScene(MujocoScene):
     def close(self) -> None:
         self._subscription = None
         super().close()
+
+
+class RenderedScene(IsaacScene):
+    """MuJoCo's physics, Isaac's images: the episode runs in the twin as in rack_task.Scene (its
+    robot, motors, contacts, touch and result), and at each image the twin's state is shown in the
+    stage (IsaacScene.show, as render_isaac.py shows a recorded one) and rendered by RTX. A policy
+    trained on rendered demonstrations is run in the physics they were recorded in, on the images it
+    was trained on; PhysX steps only to show a state, and nothing of it reaches the episode."""
+
+    def __init__(self, spec: dict):
+        super().__init__(spec)
+        self._subscription = None  # PhysX's contacts while a state is shown are not the episode's
+        self.robot = self.twin_robot
+
+    def _mirror(self) -> None:  # the twin is the episode: Isaac's state is never copied into it
+        pass
+
+    def _on_report(self, *_) -> None:
+        pass
+
+    step, touch = MujocoScene.step, MujocoScene.touch
+
+    def views(self, q: dict) -> tuple[np.ndarray, np.ndarray]:
+        mj_scene, mj_wrist = self.mujoco_views(q)
+        scene, wrist, _ = self.show(self.d.qpos.copy())
+        scene, wrist = self.marked(scene, wrist)  # v10, v13: the software's ring, as on MuJoCo's
+        self.frames.append({"t": float(self.d.time), "isaac_scene": scene, "isaac_wrist": wrist, "mujoco_scene": mj_scene,
+                            "mujoco_wrist": mj_wrist, "touch": self.touch(), "arm": np.array([q[n] for n in self.config["arm"]], np.float32),
+                            "tube": self.d.qpos[self.obj_q:self.obj_q + 7].astype(np.float32)})
+        return (scene, wrist) if self.IMAGES == "isaac" else (mj_scene, mj_wrist)
+
+    def result(self) -> dict:
+        return {"simulator": "mujoco", "images": self.IMAGES, "look": LOOK, **MujocoScene.result(self)}

@@ -17,6 +17,12 @@ FRICTION = {"pp": 0.4, "pet": 0.5, "cap": 0.9}  # MEASURE, as in labware.FRICTIO
 ROUGHNESS = {"pp": 0.75, "cap": 0.45, "blood": 0.15}
 
 
+def linear(rgb) -> tuple[float, ...]:
+    """A display (sRGB) colour as linear light: USD's colour inputs are linear, the labware's and
+    MuJoCo's colours are display values (put in unchanged they render pale)."""
+    return tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in (float(v) for v in rgb[:3]))
+
+
 class LabStage:
     def __init__(self, stage, pet_ior: float):
         self.stage = stage
@@ -29,7 +35,7 @@ class LabStage:
         light.CreateIntensityAttr(sun)
         UsdGeom.XformCommonAPI(light.GetPrim()).SetRotate(Gf.Vec3f(-50.0, 20.0, 0.0))
 
-    def material(self, key: str, rgba, kind: str, friction: float | None = None) -> UsdShade.Material:
+    def material(self, key: str, rgba, kind: str, friction: float | None = None, roughness: float | None = None) -> UsdShade.Material:
         path = f"/World/Looks/{key}"
         if path in self.materials:
             return self.materials[path]
@@ -47,8 +53,8 @@ class LabStage:
                 getattr(mat, f"Create{output}Output")("mdl").ConnectToSource(shader.ConnectableAPI(), "out")
         else:
             shader.CreateIdAttr("UsdPreviewSurface")
-            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*rgba[:3]))
-            shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(ROUGHNESS.get(kind, 0.5))
+            shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*linear(rgba)))
+            shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(ROUGHNESS.get(kind, 0.5) if roughness is None else roughness)
             shader.CreateOutput("surface", Sdf.ValueTypeNames.Token)
             mat.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
         friction = FRICTION.get(kind) if friction is None else friction
@@ -94,8 +100,12 @@ class LabStage:
                     geom = UsdGeom.Cube.Define(self.stage, path)
                     geom.CreateSizeAttr(1.0)
                     self.place(geom.GetPrim(), p["pos"], [2 * s for s in p["size"]])
-                else:
-                    geom = UsdGeom.Cylinder.Define(self.stage, path)
+                elif p["kind"] == "sphere":
+                    geom = UsdGeom.Sphere.Define(self.stage, path)
+                    geom.CreateRadiusAttr(p["size"][0])
+                    self.place(geom.GetPrim(), p["pos"])
+                else:  # a cylinder, or a capsule: its height is that of the straight part, as MuJoCo's
+                    geom = (UsdGeom.Capsule if p["kind"] == "capsule" else UsdGeom.Cylinder).Define(self.stage, path)
                     geom.CreateAxisAttr("Z")
                     geom.CreateRadiusAttr(p["size"][0])
                     geom.CreateHeightAttr(2 * p["size"][1])

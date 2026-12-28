@@ -16,6 +16,11 @@ openpi's config table at start.
     # joint position actions (v4): --actions position on every command, demos recorded with
     # record_pinch_demos.py (position_actions), the client run with --actions position
     $D train --actions position --exp-name lora_v4 --steps 20000 --keep 4000
+    # v10 (--actions tactile_v10): no convert, it trains on v9's dataset with the ring drawn on the
+    # samples as they are loaded (hole_marker.py next to this file, overlay_table.py's table in
+    # /work), and no norm_stats, v9's are its own (same states and actions): copy
+    # openpi_assets/pi05_h2d_rack_tac9_lora/h2d to openpi_assets/pi05_h2d_rack_tac10_lora/h2d
+    # v13 (--actions tactile_v13): the same on v12's dataset (the ring on the robot's own cameras' images)
 
 The model is pi0.5 with LoRA adapters on the PaliGemma 2B backbone and the 300M action expert;
 the base weights are frozen, no EMA (openpi's LoRA examples). Weights: pi05_droid for the velocity
@@ -28,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 import json
 import pathlib
 import runpy
@@ -73,6 +79,35 @@ VARIANTS = {
     "tactile_v9": {"config": "pi05_h2d_rack_tac9_lora", "repo_id": "h2d/rack_pinch_tac9", "horizon": 16, "delta": True,
                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
                    "noise": True, "max_speckle": 5.0, "rack": 224},
+    # v10: v9's dataset as it is, the hole marked by a ring that software draws on the scene and rack
+    # images and not named in the prompt (hole_marker.py). No dataset of its own: the ring and the
+    # prompt are put on v9's samples as they are loaded (TouchInputs.overlay), from `overlay`, the
+    # table overlay_table.py writes (per episode of the dataset: the ring's pixels, the prompt)
+    "tactile_v10": {"config": "pi05_h2d_rack_tac10_lora", "repo_id": "h2d/rack_pinch_tac9", "horizon": 16, "delta": True,
+                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                    "noise": True, "max_speckle": 5.0, "rack": 224, "overlay": "overlay_h2d_rack_pinch_tac9.json"},
+    # v11: for the real robot, with no real images. v9's task and recipe with round-bottomed tubes and
+    # stiff tube / rack contacts, the cameras' poses, the table's height and the scene's look drawn per
+    # episode (visual_rand.py); the physics recorded in MuJoCo, every image rendered by Isaac Sim's RTX
+    # (render_isaac.py, collect_v11.sh). No max_speckle: it measures MuJoCo's shadow acne, and RTX's
+    # images are grainy all over
+    "tactile_v11": {"config": "pi05_h2d_rack_tac11_lora", "repo_id": "h2d/rack_pinch_tac11", "horizon": 16, "delta": True,
+                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                    "noise": True, "rack": 224},
+    # v12: v11's demonstrations seen by the robot's own cameras (rack_task.HEAD_CAMERA, WRIST_CAMERA:
+    # the H2-D has no camera on the bench): the head's crop and the right wrist's image, of their own
+    # sizes ("images"), and no rack close-up (pi0.5's third image slot stays masked, as until v8)
+    "tactile_v12": {"config": "pi05_h2d_rack_tac12_lora", "repo_id": "h2d/rack_pinch_tac12", "horizon": 16, "delta": True,
+                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                    "noise": True, "images": {"exterior_image_1_left": (224, 272), "wrist_image_left": (240, 320)}},
+    # v13: v12's dataset as it is, the hole marked by the software's ring on the head's and on the
+    # wrist's image and not named in the prompt, as v10 on v9's: no camera of the robot reads the rack's
+    # labels (4 pixels a hole in the head's image). The wrist's ring moves with the hand: the table
+    # has it per frame (overlay_table.py --states). No convert; norm stats: v12's, copied
+    "tactile_v13": {"config": "pi05_h2d_rack_tac13_lora", "repo_id": "h2d/rack_pinch_tac12", "horizon": 16, "delta": True,
+                    "weights": "gs://openpi-assets/checkpoints/pi05_base/params", "key": "position_actions", "tactile": 12,
+                    "noise": True, "images": {"exterior_image_1_left": (224, 272), "wrist_image_left": (240, 320)},
+                    "overlay": "overlay_h2d_rack_pinch_tac12.json"},
 }
 WORK = pathlib.Path("/work")
 STILL = 0.02  # rad/s, arm speed below which a demonstration frame is a wait
@@ -113,6 +148,12 @@ def moving(actions):
     return (np.linalg.norm(actions[:, :7], axis=1) >= STILL) | gripper_change
 
 
+@functools.cache
+def overlay_table(path: str) -> list[dict]:
+    """overlay_table.py's table, read once per process (the data loader's workers each read theirs)."""
+    return json.loads(pathlib.Path(path).read_text())
+
+
 @dataclasses.dataclass(frozen=True)
 class TouchInputs:
     """DROID's inputs, then the touch appended to the state. At module level: the data loader's
@@ -121,6 +162,7 @@ class TouchInputs:
     model_type: object = None
     noise: bool = False
     rack: bool = False  # v9: the rack's close-up image in pi0.5's third camera slot (DroidInputs leaves it empty, masked)
+    overlay: str | None = None  # v10: the table of the ring and the prompt to put on the training samples
 
     def __call__(self, data: dict) -> dict:
         import numpy as np
@@ -141,6 +183,21 @@ class TouchInputs:
         if self.rack:
             out["image"]["right_wrist_0_rgb"] = droid_policy._parse_image(data["observation/exterior_image_2_left"])  # noqa: SLF001
             out["image_mask"]["right_wrist_0_rgb"] = np.True_
+        # v10, training samples only: a served observation comes with the ring and its prompt from the
+        # client (rack_task.Scene). Before openpi resizes the images, as the client draws it.
+        if self.overlay and "actions" in data:
+            import hole_marker
+
+            mark = overlay_table(self.overlay)[int(data["episode_index"])]
+            if "head" in mark:  # v13, the robot's own cameras: per frame, [u, v, radius] or None (out of the image)
+                frame = int(data["frame_index"])
+                for slot, view in (("base_0_rgb", "head"), ("left_wrist_0_rgb", "wrist")):
+                    if (ring := mark[view][frame]) is not None:
+                        out["image"][slot] = hole_marker.draw(out["image"][slot], ring[:2], view, ring[2])
+            else:
+                out["image"]["base_0_rgb"] = hole_marker.draw(out["image"]["base_0_rgb"], mark["scene"], "scene")
+                out["image"]["right_wrist_0_rgb"] = hole_marker.draw(out["image"]["right_wrist_0_rgb"], mark["rack"], "rack")
+            out["prompt"] = mark["prompt"]
         return out
 
 
@@ -165,6 +222,7 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
             tactile: bool = False
             noise: bool = False
             rack: bool = False
+            overlay: str | None = None
 
             def create(self, assets_dirs, model_config):
                 repack = T.Group(inputs=[T.RepackTransform({
@@ -174,8 +232,10 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
                     "observation/gripper_position": "gripper_position",
                     "actions": "actions", "prompt": "prompt",
                     **({"observation/tactile": "tactile"} if self.tactile else {}),
-                    **({"observation/exterior_image_2_left": "exterior_image_2_left"} if self.rack else {})})])
-                inputs = [TouchInputs(model_type=model_config.model_type, noise=self.noise, rack=self.rack) if self.tactile
+                    **({"observation/exterior_image_2_left": "exterior_image_2_left"} if self.rack else {}),
+                    **({"episode_index": "episode_index", "frame_index": "frame_index"} if self.overlay else {})})])
+                inputs = [TouchInputs(model_type=model_config.model_type, noise=self.noise, rack=self.rack,
+                                      overlay=self.overlay) if self.tactile
                           else droid_policy.DroidInputs(model_type=model_config.model_type)]
                 outputs = [droid_policy.DroidOutputs()]
                 if self.delta:  # arm joints as delta to the state, gripper absolute (openpi's ALOHA / DROID position recipes)
@@ -190,7 +250,8 @@ def register(steps: int = 10_000, batch: int = 32, keep: int = 2000, lr: float |
         C._CONFIGS_DICT[v["config"]] = C.TrainConfig(  # noqa: SLF001 - openpi has no public registry
             name=v["config"], model=model,
             data=H2DRackData(repo_id=v["repo_id"], base_config=C.DataConfig(prompt_from_task=True), delta=v["delta"],
-                             tactile="tactile" in v, noise=v.get("noise", False), rack="rack" in v),
+                             tactile="tactile" in v, noise=v.get("noise", False), rack="rack" in v,
+                             overlay=str(WORK / v["overlay"]) if "overlay" in v else None),
             weight_loader=weight_loaders.CheckpointWeightLoader(v["weights"]),
             freeze_filter=model.get_freeze_filter(), ema_decay=None,
             num_train_steps=steps, batch_size=batch, num_workers=8,
@@ -208,9 +269,10 @@ def convert(demos: list[pathlib.Path], variant: dict, holdout: int = 0) -> None:
     if out.exists():
         shutil.rmtree(out)
     image = {"dtype": "image", "shape": (180, 320, 3), "names": ["height", "width", "channel"]}
+    sizes = variant.get("images", {})  # v12: the two cameras' own sizes
     dataset = LeRobotDataset.create(
         repo_id=variant["repo_id"], robot_type="h2d_dex5", fps=15, image_writer_threads=10, image_writer_processes=5,
-        features={"exterior_image_1_left": image, "wrist_image_left": image,
+        features={**{k: image | {"shape": (*sizes[k], 3)} if k in sizes else image for k in ("exterior_image_1_left", "wrist_image_left")},
                   "joint_position": {"dtype": "float32", "shape": (7,), "names": ["joint_position"]},
                   "gripper_position": {"dtype": "float32", "shape": (1,), "names": ["gripper_position"]},
                   "actions": {"dtype": "float32", "shape": (8,), "names": ["actions"]},
@@ -260,10 +322,14 @@ def main() -> None:
     parser.add_argument("--holdout", type=int, default=0, help="convert: last n kept episodes of the first directory left out")
     parser.add_argument("--lr", type=float, help="train: peak learning rate (openpi's default: 2.5e-5); the same on --resume")
     parser.add_argument("--decay", type=int, help="train: steps of the cosine decay (openpi's default: 30 000); the same on --resume")
+    parser.add_argument("--init", help="train: start from these params (a checkpoint's params directory, LoRA included) "
+                                       "instead of the variant's base weights, with a fresh optimizer and schedule")
     args = parser.parse_args()
     variant = VARIANTS[args.actions]
     CONFIG = variant["config"]
     if args.command == "convert":
+        if "overlay" in variant:  # convert would delete and rewrite the dataset it shares
+            sys.exit(f"{args.actions} has no dataset of its own: it reads {variant['repo_id']}, see overlay_table.py")
         return convert(args.demos, variant, args.holdout)
     register(args.steps, args.batch, args.keep, args.lr, args.decay)
     sys.path.insert(0, "/app")
@@ -287,6 +353,10 @@ def main() -> None:
 
         cfg = dataclasses.replace(C.get_config(CONFIG), exp_name=args.exp_name, resume=args.resume,
                                   overwrite=not args.resume)
+        if args.init:  # e.g. v9 continued at a lower learning rate: the run's own steps and schedule from 0
+            from openpi.training import weight_loaders
+
+            cfg = dataclasses.replace(cfg, weight_loader=weight_loaders.CheckpointWeightLoader(args.init))
         return train.main(cfg)
     ckpt = WORK / "openpi_checkpoints" / CONFIG / args.exp_name / str(args.step)
     sys.argv = ["serve_policy.py", "policy:checkpoint", f"--policy.config={CONFIG}", f"--policy.dir={ckpt}"]

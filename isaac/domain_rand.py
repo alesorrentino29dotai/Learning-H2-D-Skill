@@ -35,6 +35,11 @@ HAND_TIMECONST = (0.002, 0.01)
 HAND_DMIN, HAND_DMAX = (0.9, 0.97), (0.97, 0.995)
 RACK_TIMECONST = (0.004, 0.02)
 RACK_DMIN, RACK_DMAX = (0.9, 0.97), (0.95, 0.99)
+# v11 ("rigid"): the tube / rack contacts stiff only. A round-bottomed tube finds its hole with stiff
+# contacts too (the flat one needed the soft ones: 12 of 40 scripted episodes kept at 4 ms, 36 round),
+# and glass on polypropylene is nothing like a 20 ms spring. 4 ms is the stiffest the 1/600 s step takes.
+RACK_TIMECONST_RIGID = (0.004, 0.008)
+RACK_RIGID = (0.005, (0.95, 0.99))  # without randomization: the hand / cap contact's own values
 MASS = (0.8, 1.2)  # x the target tube's mass (its liquid is drawn by the spec's seed)
 DAMPING = (0.7, 1.3)  # x the arm's joint damping, friction loss and armature, each drawn
 LATENCY = (0, 2)  # control periods (30 Hz) between a command and the motors, inclusive
@@ -54,14 +59,14 @@ SHADOW_CLIP = 0.3
 SHADOW_SIZE = 8192
 
 
-def sample(rng: np.random.Generator, lights: int = 3) -> dict:
+def sample(rng: np.random.Generator, lights: int = 3, rigid: bool = False) -> dict:
     def log_uniform(r):
         return float(np.exp(rng.uniform(*np.log(r))))
 
     return {
         "hand_solref": round(log_uniform(HAND_TIMECONST), 4),
         "hand_solimp": [round(float(rng.uniform(*HAND_DMIN)), 3), round(float(rng.uniform(*HAND_DMAX)), 3)],
-        "rack_solref": round(log_uniform(RACK_TIMECONST), 4),
+        "rack_solref": round(log_uniform(RACK_TIMECONST_RIGID if rigid else RACK_TIMECONST), 4),
         "rack_solimp": [round(float(rng.uniform(*RACK_DMIN)), 3), round(float(rng.uniform(*RACK_DMAX)), 3)],
         "tube_mass": round(float(rng.uniform(*MASS)), 3),
         "damping": round(float(rng.uniform(*DAMPING)), 3),
@@ -82,17 +87,22 @@ def _contact(m: mujoco.MjModel, geoms: list[int], timeconst: float, solimp: list
         m.geom_solimp[g, 0], m.geom_solimp[g, 1] = min(solimp), max(solimp)
 
 
+def _rack_geoms(m: mujoco.MjModel, body: str) -> list[int]:
+    """Tube / rack: the rack's geoms and every tube's (MuJoCo mixes the two geoms of a contact)."""
+    return [g for g in range(m.ngeom) if m.geom_conaffinity[g]
+            and any(n.startswith(("rack", "tube_")) or n == body for n in (m.geom(g).name, m.body(m.geom_bodyid[g]).name))]
+
+
+def rigid(m: mujoco.MjModel, body: str) -> None:
+    """The stiff tube / rack contacts of v11 on a scene without randomization (RACK_RIGID)."""
+    _contact(m, _rack_geoms(m, body), RACK_RIGID[0], list(RACK_RIGID[1]))
+
+
 def apply(m: mujoco.MjModel, rand: dict, body: str, arm: list[str]) -> None:
     """`body`: the target tube's body; `arm`: the joints whose damping is drawn."""
-    def names(g):
-        return m.geom(g).name, m.body(m.geom_bodyid[g]).name
-
-    hand = [g for g in range(m.ngeom) if "_hand_" in names(g)[1] and m.geom_conaffinity[g]]
-    # tube / rack: the rack's geoms and every tube's (MuJoCo mixes the two geoms of a contact)
-    rack = [g for g in range(m.ngeom) if m.geom_conaffinity[g]
-            and any(n.startswith(("rack", "tube_")) or n == body for n in names(g))]
+    hand = [g for g in range(m.ngeom) if "_hand_" in m.body(m.geom_bodyid[g]).name and m.geom_conaffinity[g]]
     _contact(m, hand, rand["hand_solref"], rand["hand_solimp"])
-    _contact(m, rack, rand["rack_solref"], rand["rack_solimp"])
+    _contact(m, _rack_geoms(m, body), rand["rack_solref"], rand["rack_solimp"])
     b = m.body(body).id
     m.body_mass[b] *= rand["tube_mass"]
     m.body_inertia[b] *= rand["tube_mass"]

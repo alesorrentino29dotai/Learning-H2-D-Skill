@@ -52,6 +52,12 @@ def resize_with_pad(image: np.ndarray, size: int = SIZE) -> np.ndarray:
     return np.asarray(out)
 
 
+def side_by_side(*images: np.ndarray) -> np.ndarray:
+    """The images in a row, the shorter ones on black down to the tallest (v12's two differ in height)."""
+    height = max(image.shape[0] for image in images)
+    return np.concatenate([np.pad(image, ((0, height - image.shape[0]), (0, 0), (0, 0))) for image in images], axis=1)
+
+
 class ReplayPolicy:
     """A recorded demonstration's actions, served in chunks as a policy server would."""
 
@@ -70,7 +76,10 @@ class ReplayPolicy:
 
 
 def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, max_time: float = T.MAX_TIME,
-            positions: bool = False, open_loop: int = OPEN_LOOP, tactile: str = "none", overview: bool = False) -> dict:
+            positions: bool = False, open_loop: int = OPEN_LOOP, tactile: str = "none", overview: bool = False,
+            every_frame: bool = True) -> dict:
+    """`every_frame` False: the images are made only for the frames that need them, those the policy
+    is asked at and, with `video`, all (a renderer that takes long: rack_isaac.RenderedScene)."""
     scene = T.Scene(spec)
     prompt = T.prompt(spec)
     q = scene.robot.observe().q
@@ -87,7 +96,8 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
             gap = pose[:3, :3] @ point + pose[:3, 3] - scene.d.geom_xpos[cap]
             if np.linalg.norm(gap) < nearest[0]:
                 nearest = (float(np.linalg.norm(gap)), float(np.linalg.norm(gap[:2])))
-            ext, wrist = scene.views(obs.q)
+            if every_frame or video or used >= open_loop:
+                ext, wrist = scene.views(obs.q)
             if used >= open_loop:
                 joints, grip = scene.state(obs.q, motors.closure)
                 request = {"observation/exterior_image_1_left": resize_with_pad(ext),
@@ -105,9 +115,10 @@ def episode(policy, spec: dict, index: int, out: Path, video: bool, label: str, 
             motors.act(chunk[used])
             used += 1
             if video:
-                frame = Image.fromarray(np.concatenate([ext, wrist], axis=1)).resize((1280, 360))
+                frame = Image.fromarray(side_by_side(ext, wrist))
+                frame = frame.resize((2 * frame.width, 2 * frame.height))  # 1280 x 360 of the two 320 x 180
                 draw = ImageDraw.Draw(frame)
-                draw.rectangle([0, 0, 1280, 20], fill=(0, 0, 0))
+                draw.rectangle([0, 0, frame.width, 20], fill=(0, 0, 0))
                 draw.text((6, 2), f"{label} | t {scene.d.time:4.1f} s | \"{prompt}\"", fill=(255, 255, 255), font=font)
                 frames.append(np.asarray(frame))
                 if overview:
@@ -146,6 +157,8 @@ def main() -> None:
     parser.add_argument("--colors", action="store_true", help="coloured target and marked hole (rack_task)")
     parser.add_argument("--sparse", action="store_true", help="rack empty but for the target and the distractors")
     parser.add_argument("--labels", action="store_true", help="with --colors: the hole named by the rack's labels (v9)")
+    parser.add_argument("--overlay", action="store_true", help="with --labels: the hole marked by the software's ring, not named (v10)")
+    parser.add_argument("--round", action="store_true", help="the tubes end in a half sphere, as a Vacutainer does, not flat (labware.tube)")
     parser.add_argument("--overview", action="store_true", help="also film the robot's whole upper body (episode_<n>_overview.mp4)")
     parser.add_argument("--tactile", choices=["none", "on", "off"], default="none",
                         help="send the touch (v5 policies); off: send zeros, an ablation")
@@ -173,7 +186,8 @@ def main() -> None:
         policy = PolicyClient(args.server)
         rng = np.random.default_rng(args.seed)
         for i in range(args.episodes):
-            res = episode(policy, T.sample_spec(rng, args.colors, labels=args.labels) | ({"sparse": True} if args.sparse else {}), i, args.out, i < args.videos, args.label,
+            res = episode(policy, T.sample_spec(rng, args.colors, labels=args.labels, overlay=args.overlay) | ({"sparse": True} if args.sparse else {})
+                          | ({"round": True} if args.round else {}), i, args.out, i < args.videos, args.label,
                           positions=positions, open_loop=args.open_loop, tactile=args.tactile, overview=args.overview)
             print(json.dumps({k: res[k] for k in ("episode", "success", "in_hole", "picked", "nearest_cap_mm", "touched_others", "time_s")}), flush=True)
             results.append(res)

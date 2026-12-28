@@ -93,11 +93,12 @@ RACK_D13 = RackSpec("sarstedt_93853", rows=5, cols=10, size=(0.180, 0.096, 0.045
 
 @dataclass
 class Primitive:
-    """One box or cylinder, in the frame of its object. Box sizes and cylinder radius / half
-    height follow MuJoCo's conventions (half sizes)."""
+    """One box, cylinder, capsule or sphere, in the frame of its object. Box sizes, cylinder and
+    capsule radius / half height (a capsule's: of its straight part) and sphere radius follow
+    MuJoCo's conventions (half sizes)."""
 
     name: str
-    kind: str  # "box" or "cylinder"
+    kind: str  # "box", "cylinder", "capsule" or "sphere"
     size: tuple[float, ...]
     pos: tuple[float, float, float]
     rgba: tuple[float, float, float, float]
@@ -162,21 +163,32 @@ def seated(bottom, axis, hole_xy, base_z: float, diameter: float, spec: RackSpec
 LIQUID_GAP = 0.0002  # m, between the liquid and the inner wall, so that the two surfaces never coincide
 
 
-def tube(spec: TubeSpec, name: str, volume: float | None = None) -> LabObject:
+def tube(spec: TubeSpec, name: str, volume: float | None = None, round_bottom: bool = False) -> LabObject:
     """Tube body (PET), blood column inside, cap. Origin at the bottom of the tube.
 
     `volume` is the liquid volume in m3 (default: the nominal draw volume). The liquid carries
-    its own mass, so the centre of mass moves with the fill (up, toward the cap, as it empties)."""
+    its own mass, so the centre of mass moves with the fill (up, toward the cap, as it empties).
+    `round_bottom`: the body ends in a half sphere of the tube's radius, as a Vacutainer's does
+    (MEASURE its exact shape), instead of flat: a capsule, its upper end inside the cap. A flat
+    end has to meet a 14 mm hole within the 0.5 mm of play; a round one is led in by the rim."""
     volume = spec.draw_volume if volume is None else volume
     r, h = spec.outer_diameter / 2, spec.length / 2
     liquid = volume * BLOOD_DENSITY
     obj = LabObject(name, mass=spec.empty_mass + liquid)
-    obj.primitives.append(Primitive(f"{name}_body", "cylinder", (r, h), (0, 0, h), (0.85, 0.9, 0.95, 0.35), "pet"))
+    body = ("capsule", (r, h - r)) if round_bottom else ("cylinder", (r, h))
+    obj.primitives.append(Primitive(f"{name}_body", body[0], body[1], (0, 0, h), (0.85, 0.9, 0.95, 0.35), "pet"))
     fill = min(spec.fill_height(volume), spec.length - 0.005) / 2
-    if fill > 0:
-        obj.primitives.append(Primitive(f"{name}_blood", "cylinder", (spec.inner_radius - LIQUID_GAP, fill),
-                                        (0, 0, spec.wall + fill), (0.45, 0.03, 0.05, 1.0), "blood",
+    blood, ri = (0.45, 0.03, 0.05, 1.0), spec.inner_radius - LIQUID_GAP
+    if fill > 0 and not round_bottom:
+        obj.primitives.append(Primitive(f"{name}_blood", "cylinder", (ri, fill), (0, 0, spec.wall + fill), blood, "blood",
                                         collide=False, mass=liquid))
+    elif fill > 0:
+        # the column from the half sphere's centre up (it keeps the liquid's mass) and a ball below it;
+        # the level is that of the flat tube: the half sphere holds 0.2 mL less than a flat end, not modelled
+        half = max(spec.wall + 2 * fill - r, 0.001) / 2
+        obj.primitives.append(Primitive(f"{name}_blood", "cylinder", (ri, half), (0, 0, r + half), blood, "blood",
+                                        collide=False, mass=liquid))
+        obj.primitives.append(Primitive(f"{name}_blood_bottom", "sphere", (ri,), (0, 0, r), blood, "blood", collide=False))
     cr, ch = spec.cap_diameter / 2, spec.cap_height / 2
     obj.primitives.append(Primitive(f"{name}_cap", "cylinder", (cr, ch), (0, 0, spec.length - 0.004 + ch), spec.cap_rgba, "cap"))
     return obj
@@ -185,8 +197,8 @@ def tube(spec: TubeSpec, name: str, volume: float | None = None) -> LabObject:
 FILL_RANGE = (0.2, 1.0)  # fraction of the nominal draw volume, for random fills
 
 
-def rack_with_tubes(layout: dict[tuple[int, int], str], spec: RackSpec = RACK_D13,
-                    seed: int | None = None) -> tuple[LabObject, list[tuple[LabObject, np.ndarray]]]:
+def rack_with_tubes(layout: dict[tuple[int, int], str], spec: RackSpec = RACK_D13, seed: int | None = None,
+                    round_bottom: bool = False) -> tuple[LabObject, list[tuple[LabObject, np.ndarray]]]:
     """The rack and the tubes standing in it: `layout` maps (row, col) to a key of TUBES.
     With a `seed`, each tube holds a random volume, uniform in FILL_RANGE of its draw volume
     (under-filled tubes are common); without, every tube holds its nominal volume.
@@ -198,7 +210,7 @@ def rack_with_tubes(layout: dict[tuple[int, int], str], spec: RackSpec = RACK_D1
         x, y = centers[row * spec.cols + col]
         t = TUBES[kind]
         volume = None if rng is None else t.draw_volume * rng.uniform(*FILL_RANGE)
-        tubes.append((tube(t, f"tube_{row}_{col}", volume), np.array([x, y, spec.plate])))
+        tubes.append((tube(t, f"tube_{row}_{col}", volume, round_bottom), np.array([x, y, spec.plate])))
     return rack(spec), tubes
 
 
@@ -216,7 +228,8 @@ def add_mujoco(spec, obj: LabObject, pos, group: int = 1) -> None:
     fixed_mass = sum(p.mass for p in obj.primitives if p.mass is not None)
     shared = sum(1 for p in obj.primitives if p.collide and p.mass is None)
     for p in obj.primitives:
-        kind = mujoco.mjtGeom.mjGEOM_BOX if p.kind == "box" else mujoco.mjtGeom.mjGEOM_CYLINDER
+        kind = {"box": mujoco.mjtGeom.mjGEOM_BOX, "cylinder": mujoco.mjtGeom.mjGEOM_CYLINDER,
+                "capsule": mujoco.mjtGeom.mjGEOM_CAPSULE, "sphere": mujoco.mjtGeom.mjGEOM_SPHERE}[p.kind]
         size = list(p.size) + [0.0] * (3 - len(p.size))
         geom = body.add_geom(name=p.name, type=kind, size=size, pos=list(p.pos), rgba=list(p.rgba), group=group)
         if p.collide:

@@ -21,7 +21,10 @@ import argparse
 import json
 from pathlib import Path
 
+import hole_marker
+import mujoco
 import numpy as np
+import rack_task as T
 from h2d_openpi import moving
 from pi05_mujoco import OPEN_LOOP, resize_with_pad
 
@@ -36,12 +39,16 @@ def main() -> None:
     parser.add_argument("--server", default="ws://localhost:8000")
     parser.add_argument("--every", type=int, default=8)
     parser.add_argument("--tactile", choices=["none", "on"], default="on")
+    parser.add_argument("--overlay", action="store_true", help="v10 on v9's demonstrations: the ring drawn on their scene and "
+                        "rack images and the prompt that goes with it, from their specs (rack_task.overlay_pixels); v13 on "
+                        "v12's: on the head's and the wrist's images, at each frame's state (rack_task.robot_marks)")
     args = parser.parse_args()
     from h2d_skill.sim.pi_client import PolicyClient
 
     policy = PolicyClient(args.server)
     rows = []  # per asked frame: third of the episode, arm error of 8 and of 16 actions (rad), gripper error of 8, arm error of holding still
     indices = json.loads(args.indices.read_text())
+    specs = {r["index"]: r["spec"] for r in map(json.loads, (args.demos / "episodes.jsonl").read_text().splitlines())} if args.overlay else {}
     for index in indices:
         with np.load(args.demos / f"episode_{index:04d}.npz") as npz:
             keep = np.flatnonzero(moving(npz["actions"]))
@@ -50,7 +57,25 @@ def main() -> None:
                                               *(["exterior_image_2_left"] if "exterior_image_2_left" in npz else []))}
             prompt = str(npz["prompt"])
         n = len(keep)
+        robot = None  # v13: the scene of the episode, for the ring in the robot's own cameras' images at each state
+        if args.overlay:
+            spec = specs[index] | {"overlay": True}
+            prompt = T.prompt(spec)
+            if "robot" in spec.get("visual", {}):
+                robot = T.Scene(spec)
+                with np.load(args.demos / f"episode_{index:04d}.npz") as npz:
+                    qpos = npz["qpos"][keep]
+            else:
+                mark = T.overlay_pixels(spec)
         for t in range(0, n, args.every):
+            if robot is not None:
+                robot.d.qpos[:] = qpos[t]
+                mujoco.mj_kinematics(robot.m, robot.d)
+                demo["exterior_image_1_left"][t], demo["wrist_image_left"][t] = robot.marked(
+                    demo["exterior_image_1_left"][t], demo["wrist_image_left"][t])
+            elif args.overlay:
+                demo["exterior_image_1_left"][t] = hole_marker.draw(demo["exterior_image_1_left"][t], mark["scene"], "scene")
+                demo["exterior_image_2_left"][t] = hole_marker.draw(demo["exterior_image_2_left"][t], mark["rack"], "rack")
             request = {"observation/exterior_image_1_left": resize_with_pad(demo["exterior_image_1_left"][t]),
                        "observation/wrist_image_left": resize_with_pad(demo["wrist_image_left"][t]),
                        "observation/joint_position": demo["joint_position"][t].astype(np.float64),
@@ -64,6 +89,8 @@ def main() -> None:
             err = np.abs(chunk - target)
             still = np.abs(demo["joint_position"][t] - target[:OPEN_LOOP, :7]).mean()
             rows.append((min(3 * t // n, 2), err[:OPEN_LOOP, :7].mean(), err[:, :7].mean(), err[:OPEN_LOOP, 7].mean(), still))
+        if robot is not None:
+            robot.close()
     policy.close()
     rows = np.array(rows)
     result = {"episodes": len(indices), "frames": len(rows),

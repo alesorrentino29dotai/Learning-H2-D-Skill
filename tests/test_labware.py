@@ -111,3 +111,32 @@ def test_right_dex5_lifts_a_tube_from_the_table(offset):
     move(grasp + [0, 0, 0.10], 1, 30)
     assert d.qpos[tube_q + 2] - z0 > 0.09
     assert d.xmat[m.body("picked").id][8] > 0.95  # upright
+
+
+@pytest.mark.parametrize(("round_bottom", "seats"), [(False, False), (True, True)])
+def test_a_round_bottom_is_led_into_the_hole_by_its_rim(round_bottom, seats):
+    """A tube let go 5 mm above a hole, 2 mm off its centre, with MuJoCo's stiffest contacts at this
+    time step: the flat end stays on the top plate (0.5 mm of play a side), the round one goes in."""
+    t = L.TUBES["sst_13x100"]
+    origin = np.array([0.56, 0.0, M.TABLE_TOP_Z])
+    hole = L.RACK_D13.hole_centers()[22]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        spec = M.build_spec("tabletop", hands="dex5")
+        L.add_mujoco(spec, L.rack(), origin)
+        L.add_mujoco(spec, L.tube(t, "dropped", round_bottom=round_bottom),
+                     origin + [hole[0] + 0.002, hole[1], L.RACK_D13.size[2] + 0.005])
+        m = spec.compile()
+    assert m.geom("dropped_body").type == (mujoco.mjtGeom.mjGEOM_CAPSULE if round_bottom else mujoco.mjtGeom.mjGEOM_CYLINDER)
+    for g in range(m.ngeom):
+        if m.geom(g).name.startswith(("rack", "dropped_")):
+            m.geom_solref[g, 0], m.geom_solimp[g, :2] = 0.004, (0.97, 0.99)
+    d = mujoco.MjData(m)
+    can = m.joint("can_free").qposadr[0]
+    d.qpos[can:can + 3] = (3.0, 3.0, 0.5)
+    mujoco.mj_forward(m, d)
+    mujoco.mj_step(m, d, 1800)
+    q = m.joint("dropped_free").qposadr[0]
+    result = L.seated(d.qpos[q:q + 3], d.body("dropped").xmat.reshape(3, 3)[:, 2], origin[:2] + hole,
+                      origin[2] + L.RACK_D13.plate, t.outer_diameter)
+    assert result["in_hole"] is seats

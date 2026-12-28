@@ -74,13 +74,14 @@ def rack_layout(pick, hole) -> dict:
             for r in range(L.RACK_D13.rows) for c in range(L.RACK_D13.cols) if (r, c) not in free}
 
 
-def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None, labels: bool = False):
+def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None, labels: bool = False,
+               round_bottom: bool = False):
     """Model, picked tube's name, placed objects, and the controller's `place` target.
     `pick` / `hole`: (row, col) of the tube to take and of the hole to put it in. `marker`:
     rgba of a square frame drawn on the rack's top around the hole (visual only, no contact).
     `only`: the (row, col) of the other tubes that stay, the rest of the rack empty.
     `labels`: the printed row / column labels around the rack and the camera on it (v9,
-    add_rack_labels)."""
+    add_rack_labels). `round_bottom`: the tubes end in a half sphere (labware.tube)."""
     import warnings
 
     pick, hole_rc = pick or RACK["pick"], hole or RACK["place"]
@@ -88,14 +89,14 @@ def build_rack(pick=None, hole=None, seed: int = SEED, marker=None, only=None, l
     layout = rack_layout(pick, hole_rc)
     if only is not None:
         layout = {rc: kind for rc, kind in layout.items() if rc in only}
-    rack, tubes = L.rack_with_tubes(layout, seed=seed)
+    rack, tubes = L.rack_with_tubes(layout, seed=seed, round_bottom=round_bottom)
     spec = L.TUBES[RACK["tube"]]
     volume = spec.draw_volume * np.random.default_rng(seed + 3).uniform(*L.FILL_RANGE)
     centers = L.RACK_D13.hole_centers()
     pick = centers[pick[0] * L.RACK_D13.cols + pick[1]]
     hole = centers[hole_rc[0] * L.RACK_D13.cols + hole_rc[1]]
     placed = [(rack, rack_pos)] + [(o, rack_pos + rel) for o, rel in tubes]
-    placed.append((L.tube(spec, "tube_target", volume), rack_pos + [pick[0], pick[1], L.RACK_D13.plate]))
+    placed.append((L.tube(spec, "tube_target", volume, round_bottom), rack_pos + [pick[0], pick[1], L.RACK_D13.plate]))
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         spec_m = M.build_spec("tabletop", hands="dex5", table_top_z=RACK["table_z"])

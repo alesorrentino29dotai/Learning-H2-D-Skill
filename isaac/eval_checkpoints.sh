@@ -9,6 +9,7 @@
 #   ACTIONS=tactile_v7r isaac/eval_checkpoints.sh lora_v7r              (same, recorded with domain randomization: domain_rand.py)
 #   ACTIONS=tactile_v8 isaac/eval_checkpoints.sh lora_v8                (same, + takeovers while the v7r policy carries the tube)
 #   ACTIONS=tactile_v9 isaac/eval_checkpoints.sh lora_v9                (hole named by the rack's labels, + the rack close up)
+#   ACTIONS=tactile_v10 isaac/eval_checkpoints.sh lora_v10              (hole marked by the software's ring, not named: hole_marker.py)
 # For each step: policy server on rbsn-ws, SSH tunnel, 4 clients, server stopped.
 # Results in isaac/build/eval_<exp>_<step>/s<k>/results.json.
 #   ON_SERVER=1 HOLDOUT=/work/demos_v6 isaac/eval_checkpoints.sh ...    run on rbsn-ws itself, from the
@@ -29,6 +30,7 @@ OVERVIEW=${OVERVIEW:-1}
 HOLDOUT=${HOLDOUT:-}
 TACTILE=${TACTILE:-on}  # tactile runs: on, or off (zeros: does the policy use touch?)
 SPARSE=${SPARSE:-}  # SPARSE=1: the same episodes in a rack empty but for the target and the distractors
+ROUND=${ROUND:-}  # ROUND=1: the same episodes with round-bottomed tubes (labware.tube), results in eval_..._round
 if [ -n "${ON_SERVER:-}" ]; then
   remote() { (cd ~ && bash -c "$1"); }
   R=${REPO:-repo}  # the checkout under ~/h2d/isaac_work the clients run from: the one this script is in
@@ -45,15 +47,17 @@ case $ACTIONS in
   tactile_v7r) CONFIG=pi05_h2d_rack_tac7r_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   tactile_v8) CONFIG=pi05_h2d_rack_tac8_lora; CLIENT="--actions position --tactile $TACTILE --colors" ;;
   tactile_v9) CONFIG=pi05_h2d_rack_tac9_lora; CLIENT="--actions position --tactile $TACTILE --colors --labels" ;;
+  tactile_v10) CONFIG=pi05_h2d_rack_tac10_lora; CLIENT="--actions position --tactile $TACTILE --colors --labels --overlay"; HOLDOUT_ARGS="--overlay" ;;
   *) CONFIG=pi05_h2d_rack_lora; CLIENT="--actions velocity" ;;
 esac
 [ -n "$SPARSE" ] && CLIENT="$CLIENT --sparse"
+[ -n "$ROUND" ] && CLIENT="$CLIENT --round"
 [ "$OVERVIEW" = 1 ] && CLIENT="$CLIENT --overview"
 CKPT=h2d/isaac_work/openpi_checkpoints/$CONFIG/$EXP
 STEPS=${*:-$(remote "ls $CKPT" | grep -E '^[0-9]+$' | sort -n)}
 cd "$(dirname "$0")"
 for step in $STEPS; do
-  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$([ -n "$SPARSE" ] && echo _sparse)$TAG
+  out=build/eval_${EXP}_$step$([ "$OPEN_LOOP" = 8 ] || echo _ol$OPEN_LOOP)$([[ $ACTIONS == tactile* ]] && [ "$TACTILE" = off ] && echo _notouch)$([ -n "$SPARSE" ] && echo _sparse)$([ -n "$ROUND" ] && echo _round)$TAG
   [ -f $out/summary.json ] && { echo "$step done already"; continue; }
   remote "docker rm -f h2d_serve >/dev/null 2>&1; cd ~/h2d/isaac_work && \
     DOCKER_ARGS='-d --name h2d_serve -p 127.0.0.1:8000:8000' isaac/openpi.sh serve --actions $ACTIONS --exp-name $EXP --step $step >/dev/null"
@@ -70,7 +74,7 @@ for step in $STEPS; do
   wait $(jobs -p | grep -v "^$tunnel$")
   if [ -n "$HOLDOUT" ] && [[ $ACTIONS == tactile* ]]; then  # the same server on the demonstrations kept out of training
     PYTHONPATH=. $PY holdout_error.py $HOLDOUT $out/holdout.json \
-      --indices ${HOLDOUT_INDICES:-build/holdout_tac6.json} 2> $out.holdout.log || echo "$step: holdout failed"
+      --indices ${HOLDOUT_INDICES:-build/holdout_tac6.json} ${HOLDOUT_ARGS:-} 2> $out.holdout.log || echo "$step: holdout failed"
   fi
   [ -n "$tunnel" ] && kill $tunnel
   remote "docker rm -f h2d_serve >/dev/null"
